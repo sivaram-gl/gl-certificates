@@ -245,7 +245,6 @@ export const CertificatesPage = () => {
               onClear={clearSel}
             />
           )}
-          )}
           <Box
             sx={(t) => ({
               display: 'inline-flex',
@@ -355,7 +354,7 @@ export const CertificatesPage = () => {
                     top: 0,
                     left: 0,
                     zIndex: 8,
-                    bgcolor: t.palette.mode === 'light' ? '#ECECEC' : t.palette.background.paper,
+                    bgcolor: t.palette.mode === 'light' ? '#ECECEC' : '#1E1E1E',
                     borderRight: `1px solid ${t.palette.divider}`,
                     borderBottom: `1px solid ${t.palette.divider}`,
                     width: 52,
@@ -381,7 +380,7 @@ export const CertificatesPage = () => {
                     top: 0,
                     left: 52,
                     zIndex: 8,
-                    bgcolor: t.palette.mode === 'light' ? '#ECECEC' : t.palette.background.paper,
+                    bgcolor: t.palette.mode === 'light' ? '#ECECEC' : '#1E1E1E',
                     borderRight: `1px solid ${t.palette.divider}`,
                     borderBottom: `1px solid ${t.palette.divider}`,
                     px: 3,
@@ -402,7 +401,7 @@ export const CertificatesPage = () => {
                       position: 'sticky',
                       top: 0,
                       zIndex: 6,
-                      bgcolor: t.palette.mode === 'light' ? '#ECECEC' : t.palette.background.paper,
+                      bgcolor: t.palette.mode === 'light' ? '#ECECEC' : '#1E1E1E',
                       borderRight: `1px solid ${t.palette.divider}`,
                       borderBottom: `1px solid ${t.palette.divider}`,
                       height: 44,
@@ -560,27 +559,16 @@ export const CertificatesPage = () => {
         alreadyPub={alreadyPub}
         onClose={() => setBulkOpen(false)}
         onRun={(opts) => {
-          setBulkOpen(false);
           const willPublish = opts.publish ? pubElig : 0;
           const willRepublish =
             (opts.republish ? repElig : 0) + (opts.forceRepublish ? alreadyPub : 0);
-          const total = willPublish + willRepublish;
-          if (total === 0) {
-            setToast('Nothing to do');
-            return;
-          }
           const parts: string[] = [];
-          if (willPublish) parts.push(`publishing ${willPublish}`);
-          if (willRepublish) parts.push(`republishing ${willRepublish}`);
-          setBusyToast(`Running bulk action — ${parts.join(', ')}…`);
-          clearSel();
-          setTimeout(() => {
-            setBusyToast(null);
-            const done: string[] = [];
-            if (willPublish) done.push(`Published ${willPublish}`);
-            if (willRepublish) done.push(`Republished ${willRepublish}`);
-            setToast(done.join(' · '));
-          }, 2200);
+          if (willPublish) parts.push(`Published ${willPublish}`);
+          if (willRepublish) parts.push(`Republished ${willRepublish}`);
+          if (parts.length > 0) {
+            setToast(parts.join(' · '));
+            clearSel();
+          }
         }}
       />
       <StageFab
@@ -637,7 +625,7 @@ const SubHead = ({ children, last }: { children: React.ReactNode; last?: boolean
       position: 'sticky',
       top: 44,
       zIndex: 5,
-      bgcolor: 'action.hover',
+      bgcolor: t.palette.mode === 'light' ? '#F5F5F5' : '#262626',
       height: 44,
       verticalAlign: 'middle',
       borderRight: `1px solid ${t.palette.divider}`,
@@ -693,9 +681,10 @@ const LearnerRow = ({
   const isCompleted = learner.certState === 'completed';
   const isInactive = !!learner.badge && learner.badge !== 'Transferred';
 
-  const stickyBg = selected
-    ? tokens.primary['shades-select']
-    : tokens.background['paper-elevation-0'];
+  // Sticky cells need a fully opaque background so horizontally-scrolled
+  // content does not bleed through.
+  const stickyBg = selected ? tokens.primary['shades-select'] : '#FFFFFF';
+  const stickyHoverBg = selected ? tokens.primary['shades-select'] : '#F5F5F5';
 
   return (
     <Box
@@ -704,10 +693,12 @@ const LearnerRow = ({
       sx={{
         cursor: 'pointer',
         '&:hover td': { bgcolor: 'action.hover' },
+        '&:hover td.sticky-cell': { bgcolor: stickyHoverBg },
       }}
     >
       <Box
         component="td"
+        className="sticky-cell"
         onClick={(e) => {
           e.stopPropagation();
           onToggleSel();
@@ -733,6 +724,7 @@ const LearnerRow = ({
       </Box>
       <Box
         component="td"
+        className="sticky-cell"
         sx={(t) => ({
           position: 'sticky',
           left: 52,
@@ -1305,13 +1297,17 @@ const BulkActionsDialog = ({
   const [publish, setPublish] = useState(true);
   const [republish, setRepublish] = useState(true);
   const [forceRepublish, setForceRepublish] = useState(false);
+  const [phase, setPhase] = useState<'configure' | 'running' | 'done'>('configure');
+  const [progress, setProgress] = useState(0);
 
-  // Reset toggles whenever the dialog reopens.
+  // Reset everything whenever the dialog reopens.
   useEffect(() => {
     if (open) {
       setPublish(pubElig > 0);
       setRepublish(repElig > 0);
       setForceRepublish(false);
+      setPhase('configure');
+      setProgress(0);
     }
   }, [open, pubElig, repElig]);
 
@@ -1319,151 +1315,291 @@ const BulkActionsDialog = ({
   const willRepublish = (republish ? repElig : 0) + (forceRepublish ? alreadyPub : 0);
   const total = willPublish + willRepublish;
 
+  // Drive a fake progress bar while running, then settle to 'done'.
+  useEffect(() => {
+    if (phase !== 'running') return;
+    const start = Date.now();
+    const duration = 2000;
+    const tick = window.setInterval(() => {
+      const elapsed = Date.now() - start;
+      const pct = Math.min(100, (elapsed / duration) * 100);
+      setProgress(pct);
+      if (elapsed >= duration) {
+        window.clearInterval(tick);
+        setPhase('done');
+        onRun({ publish, republish, forceRepublish });
+      }
+    }, 80);
+    return () => window.clearInterval(tick);
+  }, [phase, onRun, publish, republish, forceRepublish]);
+
+  const handleRun = () => {
+    if (total === 0) return;
+    setProgress(0);
+    setPhase('running');
+  };
+
+  const handleCloseRequest = (_e: unknown, reason?: string) => {
+    // Block escape/backdrop close while running.
+    if (phase === 'running') return;
+    if (reason === 'backdropClick' && phase === 'configure') return;
+    onClose();
+  };
+
   return (
-    <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth>
+    <Dialog open={open} onClose={handleCloseRequest} maxWidth="sm" fullWidth>
       <DialogTitle sx={{ fontWeight: 700 }}>
-        Bulk actions — {selectedCount} learner{selectedCount === 1 ? '' : 's'} selected
+        {phase === 'configure' && (
+          <>Bulk actions — {selectedCount} learner{selectedCount === 1 ? '' : 's'} selected</>
+        )}
+        {phase === 'running' && <>Running bulk action…</>}
+        {phase === 'done' && <>Done</>}
       </DialogTitle>
       <DialogContent dividers>
-        <Stack spacing={3}>
-          <Typography variant="caption" sx={{ color: 'text.secondary' }}>
-            Choose what to run across your selection. Ineligible learners (dropped, deferred,
-            criterion-failed, or all-Incomplete) are not shown — fix their state on the row first.
-          </Typography>
+        {phase === 'configure' && (
+          <Stack spacing={3}>
+            <Typography variant="caption" sx={{ color: 'text.secondary' }}>
+              Choose what to run across your selection. Ineligible learners (dropped, deferred,
+              criterion-failed, or all-Incomplete) are not shown — fix their state on the row
+              first.
+            </Typography>
 
-          <Stack spacing={2}>
-            {/* Publish bucket */}
-            <Box
-              sx={(t) => ({
-                border: `1px solid ${t.palette.divider}`,
-                borderRadius: 1,
-                p: 2,
-                opacity: pubElig === 0 ? 0.55 : 1,
-              })}
-            >
-              <Stack direction="row" alignItems="center" spacing={2}>
-                <Checkbox
-                  size="small"
-                  checked={publish && pubElig > 0}
-                  disabled={pubElig === 0}
-                  onChange={(e) => setPublish(e.target.checked)}
-                  sx={{ p: 0.5 }}
-                />
-                <Stack sx={{ flex: 1, minWidth: 0 }} spacing={0.25}>
-                  <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                    Publish certificate &amp; transcript
-                  </Typography>
-                  <Typography variant="caption" sx={{ color: 'text.secondary' }}>
-                    {pubElig > 0
-                      ? `${pubElig} learner${pubElig === 1 ? '' : 's'} ready — no certificate published yet`
-                      : 'No ready-to-publish learners in selection'}
-                  </Typography>
-                </Stack>
-                <Chip
-                  size="small"
-                  label={pubElig}
-                  sx={{ fontWeight: 700, bgcolor: pubElig > 0 ? 'primary.main' : 'action.disabledBackground', color: pubElig > 0 ? 'primary.contrastText' : 'text.disabled' }}
-                />
-              </Stack>
-            </Box>
-
-            {/* Republish bucket */}
-            <Box
-              sx={(t) => ({
-                border: `1px solid ${t.palette.divider}`,
-                borderRadius: 1,
-                p: 2,
-                opacity: repElig === 0 && alreadyPub === 0 ? 0.55 : 1,
-              })}
-            >
-              <Stack direction="row" alignItems="center" spacing={2}>
-                <Checkbox
-                  size="small"
-                  checked={republish && repElig > 0}
-                  disabled={repElig === 0}
-                  onChange={(e) => setRepublish(e.target.checked)}
-                  sx={{ p: 0.5 }}
-                />
-                <Stack sx={{ flex: 1, minWidth: 0 }} spacing={0.25}>
-                  <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                    Republish (data changed since last publish)
-                  </Typography>
-                  <Typography variant="caption" sx={{ color: 'text.secondary' }}>
-                    {repElig > 0
-                      ? `${repElig} learner${repElig === 1 ? '' : 's'} have updated marks or omitted-course pins`
-                      : 'No learners need a republish'}
-                  </Typography>
-                </Stack>
-                <Chip
-                  size="small"
-                  label={repElig}
-                  sx={{ fontWeight: 700, bgcolor: repElig > 0 ? 'primary.main' : 'action.disabledBackground', color: repElig > 0 ? 'primary.contrastText' : 'text.disabled' }}
-                />
-              </Stack>
-              {alreadyPub > 0 && (
-                <Stack
-                  direction="row"
-                  alignItems="flex-start"
-                  spacing={2}
-                  sx={(t) => ({
-                    mt: 2,
-                    pt: 2,
-                    borderTop: `1px dashed ${t.palette.divider}`,
-                  })}
-                >
+            <Stack spacing={2}>
+              {/* Publish bucket */}
+              <Box
+                sx={(t) => ({
+                  border: `1px solid ${t.palette.divider}`,
+                  borderRadius: 1,
+                  p: 2,
+                  opacity: pubElig === 0 ? 0.55 : 1,
+                })}
+              >
+                <Stack direction="row" alignItems="center" spacing={2}>
                   <Checkbox
                     size="small"
-                    checked={forceRepublish}
-                    onChange={(e) => setForceRepublish(e.target.checked)}
+                    checked={publish && pubElig > 0}
+                    disabled={pubElig === 0}
+                    onChange={(e) => setPublish(e.target.checked)}
                     sx={{ p: 0.5 }}
                   />
                   <Stack sx={{ flex: 1, minWidth: 0 }} spacing={0.25}>
                     <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                      Also force-republish unchanged certificates
+                      Publish certificate &amp; transcript
                     </Typography>
                     <Typography variant="caption" sx={{ color: 'text.secondary' }}>
-                      {alreadyPub} already-published learner{alreadyPub === 1 ? '' : 's'} with no
-                      data changes — useful when the certificate template itself was updated.
+                      {pubElig > 0
+                        ? `${pubElig} learner${pubElig === 1 ? '' : 's'} ready — no certificate published yet`
+                        : 'No ready-to-publish learners in selection'}
                     </Typography>
                   </Stack>
                   <Chip
                     size="small"
-                    label={alreadyPub}
-                    sx={{ fontWeight: 700, bgcolor: forceRepublish ? 'warning.main' : 'action.disabledBackground', color: forceRepublish ? 'warning.contrastText' : 'text.disabled' }}
+                    label={pubElig}
+                    sx={{
+                      fontWeight: 700,
+                      bgcolor: pubElig > 0 ? 'primary.main' : 'action.disabledBackground',
+                      color: pubElig > 0 ? 'primary.contrastText' : 'text.disabled',
+                    }}
                   />
                 </Stack>
-              )}
+              </Box>
+
+              {/* Republish bucket */}
+              <Box
+                sx={(t) => ({
+                  border: `1px solid ${t.palette.divider}`,
+                  borderRadius: 1,
+                  p: 2,
+                  opacity: repElig === 0 && alreadyPub === 0 ? 0.55 : 1,
+                })}
+              >
+                <Stack direction="row" alignItems="center" spacing={2}>
+                  <Checkbox
+                    size="small"
+                    checked={republish && repElig > 0}
+                    disabled={repElig === 0}
+                    onChange={(e) => setRepublish(e.target.checked)}
+                    sx={{ p: 0.5 }}
+                  />
+                  <Stack sx={{ flex: 1, minWidth: 0 }} spacing={0.25}>
+                    <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                      Republish (data changed since last publish)
+                    </Typography>
+                    <Typography variant="caption" sx={{ color: 'text.secondary' }}>
+                      {repElig > 0
+                        ? `${repElig} learner${repElig === 1 ? '' : 's'} have updated marks or omitted-course pins`
+                        : 'No learners need a republish'}
+                    </Typography>
+                  </Stack>
+                  <Chip
+                    size="small"
+                    label={repElig}
+                    sx={{
+                      fontWeight: 700,
+                      bgcolor: repElig > 0 ? 'primary.main' : 'action.disabledBackground',
+                      color: repElig > 0 ? 'primary.contrastText' : 'text.disabled',
+                    }}
+                  />
+                </Stack>
+                {alreadyPub > 0 && (
+                  <Stack
+                    direction="row"
+                    alignItems="flex-start"
+                    spacing={2}
+                    sx={(t) => ({
+                      mt: 2,
+                      pt: 2,
+                      borderTop: `1px dashed ${t.palette.divider}`,
+                    })}
+                  >
+                    <Checkbox
+                      size="small"
+                      checked={forceRepublish}
+                      onChange={(e) => setForceRepublish(e.target.checked)}
+                      sx={{ p: 0.5 }}
+                    />
+                    <Stack sx={{ flex: 1, minWidth: 0 }} spacing={0.25}>
+                      <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                        Also force-republish unchanged certificates
+                      </Typography>
+                      <Typography variant="caption" sx={{ color: 'text.secondary' }}>
+                        {alreadyPub} already-published learner{alreadyPub === 1 ? '' : 's'} with
+                        no data changes — useful when the certificate template itself was
+                        updated.
+                      </Typography>
+                    </Stack>
+                    <Chip
+                      size="small"
+                      label={alreadyPub}
+                      sx={{
+                        fontWeight: 700,
+                        bgcolor: forceRepublish ? 'warning.main' : 'action.disabledBackground',
+                        color: forceRepublish ? 'warning.contrastText' : 'text.disabled',
+                      }}
+                    />
+                  </Stack>
+                )}
+              </Box>
+            </Stack>
+
+            <Box
+              sx={(t) => ({
+                border: `1px solid ${t.palette.divider}`,
+                borderRadius: 1,
+                p: 2,
+                bgcolor: 'action.hover',
+              })}
+            >
+              <Stack direction="row" justifyContent="space-between" alignItems="center">
+                <Typography variant="caption" sx={{ color: 'text.secondary' }}>
+                  Total actions this run
+                </Typography>
+                <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                  {total === 0 ? 'Nothing selected' : `${total} learner${total === 1 ? '' : 's'}`}
+                </Typography>
+              </Stack>
             </Box>
           </Stack>
+        )}
 
-          <Box
-            sx={(t) => ({
-              border: `1px solid ${t.palette.divider}`,
-              borderRadius: 1,
-              p: 2,
-              bgcolor: 'action.hover',
-            })}
-          >
-            <Stack direction="row" justifyContent="space-between" alignItems="center">
-              <Typography variant="caption" sx={{ color: 'text.secondary' }}>
-                Total actions this run
-              </Typography>
-              <Typography variant="body2" sx={{ fontWeight: 700 }}>
-                {total === 0 ? 'Nothing selected' : `${total} learner${total === 1 ? '' : 's'}`}
+        {phase === 'running' && (
+          <Stack spacing={3} sx={{ py: 2 }}>
+            <Stack direction="row" alignItems="center" spacing={2}>
+              <CircularProgress size={20} thickness={5} />
+              <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                Processing {total} learner{total === 1 ? '' : 's'}…
               </Typography>
             </Stack>
-          </Box>
-        </Stack>
+            <LinearProgress variant="determinate" value={progress} />
+            <Stack spacing={1}>
+              {willPublish > 0 && (
+                <Typography variant="caption" sx={{ color: 'text.secondary' }}>
+                  Publishing certificate &amp; transcript for {willPublish} learner
+                  {willPublish === 1 ? '' : 's'}…
+                </Typography>
+              )}
+              {willRepublish > 0 && (
+                <Typography variant="caption" sx={{ color: 'text.secondary' }}>
+                  Republishing {willRepublish} learner{willRepublish === 1 ? '' : 's'}
+                  {forceRepublish && alreadyPub > 0
+                    ? ` (including ${alreadyPub} forced)`
+                    : ''}
+                  …
+                </Typography>
+              )}
+            </Stack>
+          </Stack>
+        )}
+
+        {phase === 'done' && (
+          <Stack spacing={3} sx={{ py: 1 }}>
+            <Stack direction="row" alignItems="center" spacing={2}>
+              <Box
+                sx={(t) => ({
+                  width: 32,
+                  height: 32,
+                  borderRadius: '50%',
+                  bgcolor: t.palette.success.main,
+                  color: t.palette.success.contrastText,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                })}
+              >
+                <CheckBoxIcon sx={{ fontSize: 20 }} />
+              </Box>
+              <Typography variant="body1" sx={{ fontWeight: 600 }}>
+                Bulk action completed
+              </Typography>
+            </Stack>
+            <Stack spacing={1}>
+              {willPublish > 0 && (
+                <Stack direction="row" alignItems="center" spacing={1}>
+                  <CheckBoxIcon sx={{ fontSize: 16, color: 'success.main' }} />
+                  <Typography variant="body2">
+                    Published certificate &amp; transcript for {willPublish} learner
+                    {willPublish === 1 ? '' : 's'}
+                  </Typography>
+                </Stack>
+              )}
+              {willRepublish > 0 && (
+                <Stack direction="row" alignItems="center" spacing={1}>
+                  <CheckBoxIcon sx={{ fontSize: 16, color: 'success.main' }} />
+                  <Typography variant="body2">
+                    Republished {willRepublish} learner{willRepublish === 1 ? '' : 's'}
+                    {forceRepublish && alreadyPub > 0
+                      ? ` (${alreadyPub} forced)`
+                      : ''}
+                  </Typography>
+                </Stack>
+              )}
+              {total === 0 && (
+                <Typography variant="body2" sx={{ color: 'text.secondary' }}>
+                  Nothing was eligible to run.
+                </Typography>
+              )}
+            </Stack>
+          </Stack>
+        )}
       </DialogContent>
       <DialogActions sx={{ px: 3, py: 2 }}>
-        <Button onClick={onClose}>Cancel</Button>
-        <Button
-          variant="contained"
-          disabled={total === 0}
-          onClick={() => onRun({ publish, republish, forceRepublish })}
-        >
-          Run {total > 0 ? `(${total})` : ''}
-        </Button>
+        {phase === 'configure' && (
+          <>
+            <Button onClick={onClose}>Cancel</Button>
+            <Button variant="contained" disabled={total === 0} onClick={handleRun}>
+              Run {total > 0 ? `(${total})` : ''}
+            </Button>
+          </>
+        )}
+        {phase === 'running' && (
+          <Button disabled>Running…</Button>
+        )}
+        {phase === 'done' && (
+          <Button variant="contained" onClick={onClose}>
+            Close
+          </Button>
+        )}
       </DialogActions>
     </Dialog>
   );
