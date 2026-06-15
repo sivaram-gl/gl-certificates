@@ -31,7 +31,7 @@ export const CourseColHeader = ({ course, busy, onRecompute }: Props) => {
         position: 'sticky',
         top: 44,
         zIndex: 5,
-        bgcolor: 'action.hover',
+        bgcolor: t.palette.mode === 'light' ? '#F5F5F5' : '#262626',
         height: 56,
         verticalAlign: 'middle',
         borderRight: `1px solid ${t.palette.divider}`,

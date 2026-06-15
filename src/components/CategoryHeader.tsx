@@ -15,7 +15,7 @@ export const CategoryHeader = ({ category }: Props) => (
       position: 'sticky',
       top: 0,
       zIndex: 6,
-      bgcolor: t.palette.mode === 'light' ? '#ECECEC' : t.palette.background.paper,
+      bgcolor: t.palette.mode === 'light' ? '#ECECEC' : '#1E1E1E',
       borderRight: `1px solid ${t.palette.divider}`,
       borderBottom: `1px solid ${t.palette.divider}`,
       height: 44,
