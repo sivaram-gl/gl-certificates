@@ -24,6 +24,7 @@ import {
   Stack,
   Tab,
   Tabs,
+  TextField,
   Tooltip,
   Typography,
 } from '@mui/material';
@@ -54,7 +55,8 @@ import { learners } from '../data/learners';
 import { downloadEditableCsv, downloadTranscriptCsv } from '../data/csv';
 import { computeGpa, omittedCourseIds } from '../data/omission';
 import { useThemeMode } from '../theme/ThemeContext';
-import type { Learner, ProgramStage, ProgramState } from '../types';
+import type { Learner, LetterGrade, ProgramStage, ProgramState } from '../types';
+import type { GradeOverride } from './GradebookDrawer';
 import { CategoryHeader } from './CategoryHeader';
 import { CourseColHeader } from './CourseColHeader';
 import { GradeCell } from './GradeCell';
@@ -67,6 +69,24 @@ import { LearnerAvatar } from './LearnerAvatar';
 
 /** Per-learner per-category, per-course id, omit pin override. */
 type PinMap = Record<string /* sisId */, Record<string /* catKey */, Record<string /* courseId */, boolean>>>;
+
+/** Per-learner per-course grade overrides. */
+type OverrideMap = Record<string /* sisId */, Record<string /* courseId */, GradeOverride>>;
+
+const fmtTs = (d: Date) => {
+  const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  const h = String(d.getHours()).padStart(2, '0');
+  const m = String(d.getMinutes()).padStart(2, '0');
+  return `${d.getDate()} ${months[d.getMonth()]}, ${h}:${m}`;
+};
+
+const todayIso = () => new Date().toISOString().split('T')[0];
+
+const fmtDateLabel = (iso: string) => {
+  const [y, m, d] = iso.split('-');
+  const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  return `${parseInt(d)} ${months[parseInt(m) - 1]} ${y}`;
+};
 
 /**
  * Eligibility for a certificate.
@@ -110,6 +130,20 @@ export const CertificatesPage = () => {
     () => new Set(),
   );
   const [republishingRowId, setRepublishingRowId] = useState<string | null>(null);
+  const [overrides, setOverrides] = useState<OverrideMap>({});
+  const [learnerLastUpdated, setLearnerLastUpdated] = useState<Record<string, Date>>(
+    () => {
+      const base = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+      const seed: Record<string, Date> = {};
+      learners.forEach((l) => { seed[l.sisId] = base; });
+      return seed;
+    },
+  );
+  const [gradebookLastUpdated, setGradebookLastUpdated] = useState<Date>(
+    () => new Date(Date.now() - 2 * 24 * 60 * 60 * 1000), // mock: last updated 2 days ago
+  );
+  const [issueDateOpen, setIssueDateOpen] = useState(false);
+  const [pendingPublish, setPendingPublish] = useState<{ learner: Learner; isRepublish: boolean } | null>(null);
 
   const showCerts = stage === 'released' || stage === 'completed';
   const showBulkActions = showCerts;
@@ -185,11 +219,70 @@ export const CertificatesPage = () => {
     setTimeout(() => {
       setRecomputingCourseIds(new Set());
       setBusyToast(null);
+      setGradebookLastUpdated(new Date());
       setToast(
         `Recomputed marks for all ${allIds.length} courses across ${visibleLearners.length} learners`,
       );
     }, 3200);
   }, [visibleLearners.length]);
+
+  const handleSetOverride = useCallback(
+    (sisId: string, courseId: string, override: GradeOverride | null) => {
+      setOverrides((prev) => {
+        const learnerOvr = { ...(prev[sisId] ?? {}) };
+        if (override === null) {
+          delete learnerOvr[courseId];
+        } else {
+          learnerOvr[courseId] = override;
+        }
+        return { ...prev, [sisId]: learnerOvr };
+      });
+    },
+    [],
+  );
+
+  const handleRegenerateGrades = useCallback(
+    async (sisId: string, name: string): Promise<{ changed: boolean }> => {
+      await new Promise<void>((r) => setTimeout(r, 2200));
+      const changed = Math.random() > 0.45;
+      const now = new Date();
+      setLearnerLastUpdated((prev) => ({ ...prev, [sisId]: now }));
+      if (changed) setToast(`Grades refreshed for ${name}`);
+      return { changed };
+    },
+    [],
+  );
+
+  const handleOpenPublishDialog = useCallback((learner: Learner, isRepublish: boolean) => {
+    setPendingPublish({ learner, isRepublish });
+    setIssueDateOpen(true);
+  }, []);
+
+  const handleConfirmPublish = useCallback(
+    (issueDate: string, yearOfPassing: string) => {
+      if (!pendingPublish) return;
+      const { learner, isRepublish } = pendingPublish;
+      setIssueDateOpen(false);
+      setPendingPublish(null);
+      if (isRepublish) {
+        if (republishingRowId) return;
+        setRepublishingRowId(learner.sisId);
+        setBusyToast(`Republishing certificate & transcript for ${learner.name}…`);
+        setTimeout(() => {
+          setRepublishingRowId(null);
+          setBusyToast(null);
+          setToast(`Republished for ${learner.name} · ${yearOfPassing} · ${issueDate}`);
+        }, 1800);
+      } else {
+        setBusyToast(`Publishing certificate & transcript for ${learner.name}…`);
+        setTimeout(() => {
+          setBusyToast(null);
+          setToast(`Published for ${learner.name} · ${yearOfPassing} · ${issueDate}`);
+        }, 1800);
+      }
+    },
+    [pendingPublish, republishingRowId],
+  );
 
   // Selection summary
   const selSt = visibleLearners.filter((l) => selected[l.sisId]);
@@ -222,7 +315,12 @@ export const CertificatesPage = () => {
         sx={{ px: 4, pt: 4, pb: 3, flexShrink: 0 }}
       >
         <Stack direction="row" alignItems="center" spacing={3} sx={{ flex: 1, minWidth: 0 }}>
-          <Typography variant="h5" sx={{ flexShrink: 0 }}>Gradebook</Typography>
+          <Stack spacing={0.25} sx={{ flexShrink: 0 }}>
+            <Typography variant="h5">Gradebook</Typography>
+            <Typography variant="caption" sx={{ color: 'text.secondary', letterSpacing: 0 }}>
+              Data last updated: {fmtTs(gradebookLastUpdated)}
+            </Typography>
+          </Stack>
           <Box sx={{ flex: 1, minWidth: 0 }}>
             <ReleaseGate
               stage={stage}
@@ -396,7 +494,7 @@ export const CertificatesPage = () => {
                 {showCerts && (
                   <Box
                     component="th"
-                    colSpan={5}
+                    colSpan={4}
                     sx={(t) => ({
                       position: 'sticky',
                       top: 0,
@@ -421,7 +519,6 @@ export const CertificatesPage = () => {
               <tr>
                 {showCerts && (
                   <>
-                    <SubHead>Program State</SubHead>
                     <SubHead>Year of Passing</SubHead>
                     <SubHead>Date of Publication</SubHead>
                     <SubHead>Transcript</SubHead>
@@ -456,24 +553,10 @@ export const CertificatesPage = () => {
                   onSwapOmit={(catKey, newId, curId) => handleSwapOmit(learner, catKey, newId, curId)}
                   recomputingCourseIds={recomputingCourseIds}
                   republishing={republishingRowId === learner.sisId}
-                  onPublishRow={() => {
-                    const noun = learner.name;
-                    setBusyToast(`Publishing certificate & transcript for ${noun}…`);
-                    setTimeout(() => {
-                      setBusyToast(null);
-                      setToast(`Published certificate & transcript for ${noun}`);
-                    }, 1800);
-                  }}
+                  onPublishRow={() => handleOpenPublishDialog(learner, false)}
                   onRepublishRow={() => {
                     if (republishingRowId) return;
-                    const noun = learner.name;
-                    setRepublishingRowId(learner.sisId);
-                    setBusyToast(`Republishing certificate & transcript for ${noun}…`);
-                    setTimeout(() => {
-                      setRepublishingRowId(null);
-                      setBusyToast(null);
-                      setToast(`Republished certificate & transcript for ${noun}`);
-                    }, 1800);
+                    handleOpenPublishDialog(learner, true);
                   }}
                   onViewArtifact={(kind) => setPreview({ kind, learnerName: learner.name, publishedOn: '2nd September 2025' })}
                 />
@@ -506,10 +589,29 @@ export const CertificatesPage = () => {
       <GradebookDrawer
         learner={openLearnerIdx != null ? visibleLearners[openLearnerIdx] : null}
         pins={openLearnerIdx != null ? pins[visibleLearners[openLearnerIdx].sisId] ?? {} : {}}
+        overrides={
+          openLearnerIdx != null
+            ? overrides[visibleLearners[openLearnerIdx].sisId] ?? {}
+            : {}
+        }
+        lastUpdated={
+          openLearnerIdx != null
+            ? learnerLastUpdated[visibleLearners[openLearnerIdx].sisId] ?? gradebookLastUpdated
+            : gradebookLastUpdated
+        }
         onClose={() => setOpenLearnerIdx(null)}
         onViewArtifact={(kind, learnerName) =>
           setPreview({ kind, learnerName, publishedOn: '2nd September 2025' })
         }
+        onSetOverride={(courseId, override) => {
+          if (openLearnerIdx == null) return;
+          handleSetOverride(visibleLearners[openLearnerIdx].sisId, courseId, override);
+        }}
+        onRegenerateGrades={async () => {
+          if (openLearnerIdx == null) return { changed: false };
+          const l = visibleLearners[openLearnerIdx];
+          return handleRegenerateGrades(l.sisId, l.name);
+        }}
       />
       <CriteriaDrawer open={criteriaOpen} onClose={() => setCriteriaOpen(false)} />
       <HelpDialog open={helpOpen} onClose={() => setHelpOpen(false)} />
@@ -566,14 +668,22 @@ export const CertificatesPage = () => {
           if (willPublish) parts.push(`Published ${willPublish}`);
           if (willRepublish) parts.push(`Republished ${willRepublish}`);
           if (parts.length > 0) {
-            setToast(parts.join(' · '));
+            setToast(`${parts.join(' · ')} · ${opts.yearOfPassing} · ${opts.issueDate}`);
             clearSel();
           }
         }}
       />
+      <ConfirmIssueDateDialog
+        open={issueDateOpen}
+        learner={pendingPublish?.learner ?? null}
+        isRepublish={pendingPublish?.isRepublish ?? false}
+        onClose={() => { setIssueDateOpen(false); setPendingPublish(null); }}
+        onConfirm={handleConfirmPublish}
+      />
+
       <StageFab
         stage={stage}
-        onChangeStage={(s) => {
+        onChangeStage={(s: ProgramStage) => {
           setStage(s);
           setSelected({});
           setOpenLearnerIdx(null);
@@ -755,9 +865,6 @@ const LearnerRow = ({
 
       {showCerts && (
         <>
-          <Cell>
-            <ProgramStateChip state={learner.certState} />
-          </Cell>
           <Cell mute>{isOngoing ? '—' : 'August, 2025'}</Cell>
           <Cell mute>{isCompleted ? '1 Sep 2025' : '—'}</Cell>
           <Cell>
@@ -868,29 +975,6 @@ const Cell = ({
   </Box>
 );
 
-const ProgramStateChip = ({ state }: { state: ProgramState }) => {
-  const { tokens } = useThemeMode();
-  const map = {
-    ongoing: { label: 'Ongoing', palette: tokens.info },
-    ready: { label: 'Ready for Release', palette: tokens.warning },
-    completed: { label: 'Completed', palette: tokens.success },
-  };
-  const m = map[state];
-  return (
-    <Chip
-      size="small"
-      label={m.label}
-      sx={{
-        height: 22,
-        fontSize: 11,
-        fontWeight: 600,
-        bgcolor: m.palette['shades-190-p'],
-        color: m.palette['shades-160-p'],
-        border: 'none',
-      }}
-    />
-  );
-};
 
 const BadgeChip = ({ kind }: { kind: 'Dropped' | 'Deferred' | 'Transferred' }) => {
   const { tokens } = useThemeMode();
@@ -1282,7 +1366,7 @@ interface BulkActionsDialogProps {
   repElig: number;
   alreadyPub: number;
   onClose: () => void;
-  onRun: (opts: { publish: boolean; republish: boolean; forceRepublish: boolean }) => void;
+  onRun: (opts: { publish: boolean; republish: boolean; forceRepublish: boolean; yearOfPassing: string; issueDate: string }) => void;
 }
 
 const BulkActionsDialog = ({
@@ -1299,6 +1383,10 @@ const BulkActionsDialog = ({
   const [forceRepublish, setForceRepublish] = useState(false);
   const [phase, setPhase] = useState<'configure' | 'running' | 'done'>('configure');
   const [progress, setProgress] = useState(0);
+  const [yearOfPassing, setYearOfPassing] = useState(DEFAULT_YEAR_OF_PASSING);
+  const [issueDate, setIssueDate] = useState(todayIso());
+  const [editingYear, setEditingYear] = useState(false);
+  const [editingDate, setEditingDate] = useState(false);
 
   // Reset everything whenever the dialog reopens.
   useEffect(() => {
@@ -1308,6 +1396,10 @@ const BulkActionsDialog = ({
       setForceRepublish(false);
       setPhase('configure');
       setProgress(0);
+      setYearOfPassing(DEFAULT_YEAR_OF_PASSING);
+      setIssueDate(todayIso());
+      setEditingYear(false);
+      setEditingDate(false);
     }
   }, [open, pubElig, repElig]);
 
@@ -1327,7 +1419,7 @@ const BulkActionsDialog = ({
       if (elapsed >= duration) {
         window.clearInterval(tick);
         setPhase('done');
-        onRun({ publish, republish, forceRepublish });
+        onRun({ publish, republish, forceRepublish, yearOfPassing, issueDate: fmtDateLabel(issueDate) });
       }
     }, 80);
     return () => window.clearInterval(tick);
@@ -1481,6 +1573,88 @@ const BulkActionsDialog = ({
                 )}
               </Box>
             </Stack>
+
+            {/* Issue date fields */}
+            <Box
+              sx={(t) => ({
+                border: `1px solid ${t.palette.divider}`,
+                borderRadius: 1,
+                p: 2,
+              })}
+            >
+              <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, display: 'block', mb: 2, textTransform: 'uppercase', letterSpacing: 0.4 }}>
+                Certificate dates
+              </Typography>
+              <Stack spacing={2}>
+                {/* Year of Passing */}
+                <Box>
+                  <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', mb: 0.5 }}>
+                    Year of Passing
+                  </Typography>
+                  {editingYear ? (
+                    <TextField
+                      value={yearOfPassing}
+                      onChange={(e) => setYearOfPassing(e.target.value)}
+                      size="small"
+                      fullWidth
+                      autoFocus
+                      onBlur={() => setEditingYear(false)}
+                    />
+                  ) : (
+                    <Stack direction="row" alignItems="center" spacing={1}>
+                      <Typography variant="body2" sx={{ fontWeight: 500 }}>
+                        {yearOfPassing}
+                      </Typography>
+                      <Link component="button" type="button" variant="caption" onClick={() => setEditingYear(true)}>
+                        Edit
+                      </Link>
+                    </Stack>
+                  )}
+                </Box>
+
+                {/* Date of Publication */}
+                <Box>
+                  <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', mb: 0.5 }}>
+                    Date of Publication
+                  </Typography>
+                  {editingDate ? (
+                    <>
+                      <TextField
+                        type="date"
+                        value={issueDate}
+                        onChange={(e) => setIssueDate(e.target.value)}
+                        InputLabelProps={{ shrink: true }}
+                        size="small"
+                        fullWidth
+                        autoFocus
+                        onBlur={() => setEditingDate(false)}
+                      />
+                      {issueDate > todayIso() && (
+                        <Alert severity="warning" sx={{ mt: 1, py: 0.5 }}>
+                          <Typography variant="caption">
+                            Future date — certificates will show <strong>{fmtDateLabel(issueDate)}</strong> even before that day.
+                          </Typography>
+                        </Alert>
+                      )}
+                    </>
+                  ) : (
+                    <Stack direction="row" alignItems="center" spacing={1}>
+                      <Typography variant="body2" sx={{ fontWeight: 500 }}>
+                        {fmtDateLabel(issueDate)}
+                        {issueDate > todayIso() && (
+                          <Box component="span" sx={{ ml: 1, fontSize: 11, color: 'warning.main', fontWeight: 600 }}>
+                            (future date)
+                          </Box>
+                        )}
+                      </Typography>
+                      <Link component="button" type="button" variant="caption" onClick={() => setEditingDate(true)}>
+                        Edit
+                      </Link>
+                    </Stack>
+                  )}
+                </Box>
+              </Stack>
+            </Box>
 
             <Box
               sx={(t) => ({
@@ -1989,3 +2163,140 @@ const ConfirmReleaseDialog = ({
     </DialogActions>
   </Dialog>
 );
+
+/* ----------------------------------------------------------------- */
+/* Confirm Issue Date — shown before every Publish / Republish action */
+/* ----------------------------------------------------------------- */
+
+interface ConfirmIssueDateProps {
+  open: boolean;
+  learner: Learner | null;
+  isRepublish: boolean;
+  onClose: () => void;
+  onConfirm: (issueDate: string, yearOfPassing: string) => void;
+}
+
+const DEFAULT_YEAR_OF_PASSING = 'August, 2025';
+
+const ConfirmIssueDateDialog = ({
+  open,
+  learner,
+  isRepublish,
+  onClose,
+  onConfirm,
+}: ConfirmIssueDateProps) => {
+  const [issueDate, setIssueDate] = useState(todayIso());
+  const [yearOfPassing, setYearOfPassing] = useState(DEFAULT_YEAR_OF_PASSING);
+  const [editingDate, setEditingDate] = useState(false);
+  const [editingYear, setEditingYear] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setIssueDate(todayIso());
+      setYearOfPassing(DEFAULT_YEAR_OF_PASSING);
+      setEditingDate(false);
+      setEditingYear(false);
+    }
+  }, [open]);
+
+  const today = todayIso();
+  const isFuture = issueDate > today;
+
+  return (
+    <Dialog open={open} onClose={onClose} maxWidth="xs" fullWidth>
+      <DialogTitle sx={{ fontWeight: 700 }}>
+        {isRepublish ? 'Reissue Certificate' : 'Publish Certificate'}
+      </DialogTitle>
+      <DialogContent dividers>
+        <Stack spacing={3}>
+          {learner && (
+            <Stack direction="row" alignItems="center" spacing={2}>
+              <LearnerAvatar name={learner.name} size={32} />
+              <Typography variant="body2" sx={{ fontWeight: 600 }}>{learner.name}</Typography>
+            </Stack>
+          )}
+
+          {/* Year of Passing */}
+          <Box>
+            <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, display: 'block', mb: 0.5 }}>
+              Year of Passing
+            </Typography>
+            {editingYear ? (
+              <TextField
+                value={yearOfPassing}
+                onChange={(e) => setYearOfPassing(e.target.value)}
+                size="small"
+                fullWidth
+                placeholder="e.g. August, 2025"
+                autoFocus
+                onBlur={() => setEditingYear(false)}
+              />
+            ) : (
+              <Stack direction="row" alignItems="center" spacing={1}>
+                <Typography variant="body1" sx={{ fontWeight: 500 }}>
+                  {yearOfPassing}
+                </Typography>
+                <Link component="button" type="button" variant="caption" onClick={() => setEditingYear(true)}>
+                  Edit
+                </Link>
+              </Stack>
+            )}
+          </Box>
+
+          {/* Date of Publication */}
+          <Box>
+            <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, display: 'block', mb: 0.5 }}>
+              Date of Publication
+            </Typography>
+            {editingDate ? (
+              <>
+                <TextField
+                  type="date"
+                  value={issueDate}
+                  onChange={(e) => setIssueDate(e.target.value)}
+                  InputLabelProps={{ shrink: true }}
+                  size="small"
+                  fullWidth
+                  autoFocus
+                  onBlur={() => setEditingDate(false)}
+                />
+                {isFuture && (
+                  <Alert severity="warning" sx={{ mt: 1.5, py: 0.5 }}>
+                    <Typography variant="caption">
+                      Future date — the certificate will show{' '}
+                      <strong>{fmtDateLabel(issueDate)}</strong> even before that day arrives.
+                    </Typography>
+                  </Alert>
+                )}
+              </>
+            ) : (
+              <Stack direction="row" alignItems="center" spacing={1}>
+                <Typography variant="body1" sx={{ fontWeight: 500 }}>
+                  {fmtDateLabel(issueDate)}
+                  {isFuture && (
+                    <Box component="span" sx={{ ml: 1, fontSize: 11, color: 'warning.main', fontWeight: 600 }}>
+                      (future date)
+                    </Box>
+                  )}
+                </Typography>
+                <Link component="button" type="button" variant="caption" onClick={() => setEditingDate(true)}>
+                  Edit
+                </Link>
+              </Stack>
+            )}
+          </Box>
+        </Stack>
+      </DialogContent>
+      <DialogActions sx={{ px: 3, py: 2 }}>
+        <Button onClick={onClose}>Cancel</Button>
+        <Button
+          variant="contained"
+          disabled={!issueDate || !yearOfPassing.trim()}
+          onClick={() => onConfirm(fmtDateLabel(issueDate), yearOfPassing.trim())}
+        >
+          {isRepublish ? 'Reissue' : 'Publish'}
+        </Button>
+      </DialogActions>
+    </Dialog>
+  );
+};
