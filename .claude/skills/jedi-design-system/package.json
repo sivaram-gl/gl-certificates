@@ -1,0 +1,24 @@
+{
+  "name": "@gl/ai-jedi",
+  "version": "0.0.1",
+  "description": "AI assets for the GL Jedi design system (MUI v6). Includes Claude/Cursor/Copilot skill, MDX guidelines, JSON component definitions, and token snapshot.",
+  "keywords": [
+    "design-system",
+    "ai",
+    "claude-skill",
+    "jedi",
+    "mui"
+  ],
+  "files": [
+    "skills",
+    "guidelines",
+    "components",
+    "tokens",
+    "README.md"
+  ],
+  "scripts": {
+    "typecheck": "echo 'no-op for AI package'",
+    "test": "echo 'no-op for AI package'",
+    "build": "echo 'no-op for AI package'"
+  }
+}

@@ -1,9 +1,9 @@
 import {
   Box,
-  Divider,
   IconButton,
   Menu,
   MenuItem,
+  Popover,
   Stack,
   Tooltip,
   Typography,
@@ -63,6 +63,7 @@ export const GradeCell = ({
   recomputing,
 }: Props) => {
   const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null);
+  const [xferAnchor, setXferAnchor] = useState<HTMLElement | null>(null);
 
   const baseSx = (extra?: any) => (t: any) => ({
     p: 3,
@@ -165,32 +166,27 @@ export const GradeCell = ({
         {valueWithOmitTooltip}
 
         {result.transferred && (
-          <Tooltip
-            title={
-              <Box sx={{ p: 0.5, lineHeight: 1.5 }}>
-                <Typography variant="caption" sx={{ color: 'inherit', fontWeight: 600, display: 'block' }}>
-                  Carried forward
-                </Typography>
-                <Typography variant="caption" sx={{ color: 'inherit', display: 'block' }}>
-                  Prev batch: {result.transferred.batchName}
-                </Typography>
-                <Typography variant="caption" sx={{ color: 'inherit', display: 'block' }}>
-                  Completed on: {result.transferred.completedOn}
-                </Typography>
-                {result.transferred.originalMax &&
-                  result.transferred.originalMax !== course.max && (
-                    <Typography variant="caption" sx={{ color: 'inherit', display: 'block' }}>
-                      Original total: {result.transferred.originalMax}
-                    </Typography>
-                  )}
-              </Box>
-            }
-          >
-            <SwapHorizIcon
-              sx={{ fontSize: 16, color: 'primary.main', cursor: 'help' }}
-              aria-label="Carry-forward course"
+          <>
+            <Tooltip title="Carried forward from a previous batch — click for details">
+              <IconButton
+                size="small"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setXferAnchor(e.currentTarget);
+                }}
+                aria-label="Carry-forward course details"
+                sx={{ p: 0.25, color: 'primary.main' }}
+              >
+                <SwapHorizIcon sx={{ fontSize: 16 }} />
+              </IconButton>
+            </Tooltip>
+            <TransferredPopover
+              anchorEl={xferAnchor}
+              onClose={() => setXferAnchor(null)}
+              transferred={result.transferred}
+              currentMax={course.max}
             />
-          </Tooltip>
+          </>
         )}
 
         {isOmitted && canSwapOmit && (
@@ -227,6 +223,116 @@ export const GradeCell = ({
     </Box>
   );
 };
+
+/* ------------------------------------------------------------------ */
+/* Transferred (carry-forward) popover — click-triggered.             */
+/* Shows the OLD course name + the marks/total from the previous batch */
+/* (the course may have been renamed and re-weighted since).           */
+/* ------------------------------------------------------------------ */
+
+const TransferredPopover = ({
+  anchorEl,
+  onClose,
+  transferred,
+  currentMax,
+}: {
+  anchorEl: HTMLElement | null;
+  onClose: () => void;
+  transferred: NonNullable<CourseResult['transferred']>;
+  currentMax: number;
+}) => {
+  const maxChanged =
+    transferred.originalMax != null && transferred.originalMax !== currentMax;
+  return (
+    <Popover
+      open={!!anchorEl}
+      anchorEl={anchorEl}
+      onClose={onClose}
+      onClick={(e) => e.stopPropagation()}
+      anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}
+      transformOrigin={{ vertical: 'top', horizontal: 'left' }}
+      slotProps={{ paper: { sx: { p: 0, minWidth: 260, maxWidth: 320 } } }}
+    >
+      <Box
+        sx={(t) => ({
+          px: 3,
+          py: 2,
+          bgcolor: 'action.hover',
+          borderBottom: `1px solid ${t.palette.divider}`,
+        })}
+      >
+        <Stack direction="row" alignItems="center" spacing={1}>
+          <SwapHorizIcon sx={{ fontSize: 16, color: 'primary.main' }} />
+          <Typography
+            sx={{
+              fontSize: 10,
+              fontWeight: 600,
+              letterSpacing: '1.25px',
+              textTransform: 'uppercase',
+              color: 'text.secondary',
+            }}
+          >
+            Carried forward
+          </Typography>
+        </Stack>
+      </Box>
+
+      <Stack spacing={1.5} sx={{ px: 3, py: 2 }}>
+        {transferred.originalLabel && (
+          <DetailRow label="Course (previous batch)">
+            <Typography variant="body2" sx={{ fontWeight: 600 }}>
+              {transferred.originalLabel}
+            </Typography>
+          </DetailRow>
+        )}
+        <DetailRow label="Previous batch">
+          <Typography variant="body2" sx={{ fontWeight: 500 }}>
+            {transferred.batchName}
+          </Typography>
+        </DetailRow>
+        <DetailRow label="Completed on">
+          <Typography variant="body2" sx={{ fontWeight: 500 }}>
+            {transferred.completedOn}
+          </Typography>
+        </DetailRow>
+        {transferred.originalScore != null && transferred.originalMax != null && (
+          <DetailRow label="Marks (previous batch)">
+            <Typography variant="body2" sx={{ fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>
+              {transferred.originalScore} / {transferred.originalMax}
+            </Typography>
+          </DetailRow>
+        )}
+        {maxChanged && (
+          <Box
+            sx={(t) => ({
+              mt: 0.5,
+              px: 2,
+              py: 1.5,
+              borderRadius: 1,
+              bgcolor: t.palette.action.hover,
+              border: `1px dashed ${t.palette.divider}`,
+            })}
+          >
+            <Typography variant="caption" sx={{ color: 'text.secondary' }}>
+              Total marks changed since the previous batch — this course is now out of{' '}
+              <strong>{currentMax}</strong> (was {transferred.originalMax}). Marks shown in the
+              column are rescaled to the current total.
+            </Typography>
+          </Box>
+        )}
+      </Stack>
+    </Popover>
+  );
+};
+
+const DetailRow = ({ label, children }: { label: string; children: React.ReactNode }) => (
+  <Stack spacing={0.25}>
+    <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600 }}>
+      {label}
+    </Typography>
+    {children}
+  </Stack>
+);
 
 /* ------------------------------------------------------------------ */
 /* Swap menu — header (currently dropped) + structured candidate list */

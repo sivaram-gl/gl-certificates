@@ -4,35 +4,30 @@ import {
   Button,
   Chip,
   CircularProgress,
-  Divider,
   Drawer,
-  FormControl,
   IconButton,
-  InputLabel,
-  MenuItem,
-  Select,
+  Link,
   Stack,
-  TextField,
   Tooltip,
   Typography,
 } from '@mui/material';
 import CloseIcon from '@mui/icons-material/Close';
 import WorkspacePremiumOutlinedIcon from '@mui/icons-material/WorkspacePremiumOutlined';
 import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
+import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import ExpandLessIcon from '@mui/icons-material/ExpandLess';
 import SwapHorizIcon from '@mui/icons-material/SwapHoriz';
-import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
+import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 import RestartAltOutlinedIcon from '@mui/icons-material/RestartAltOutlined';
 import { useState } from 'react';
-import { categories } from '../data/categories';
+import { categories as allCategories } from '../data/categories';
+import { getProgram, programCategories } from '../data/programs';
 import { computeGpa, omittedCourseIds } from '../data/omission';
 import { gradePoint } from '../data/grading';
 import { useThemeMode } from '../theme/ThemeContext';
-import type { Learner, LetterGrade } from '../types';
+import type { Learner } from '../types';
 import { LearnerAvatar } from './LearnerAvatar';
-
-const ALL_GRADES: LetterGrade[] = ['A+', 'A', 'A-', 'B+', 'B', 'B-', 'C+', 'C', 'I'];
 
 const fmtTs = (d: Date) => {
   const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
@@ -41,40 +36,43 @@ const fmtTs = (d: Date) => {
   return `${d.getDate()} ${months[d.getMonth()]}, ${h}:${m}`;
 };
 
-export interface GradeOverride {
-  letter: LetterGrade;
-  explanation: string;
-}
+/** Placeholder course-management deep link (course-level grade edits live there). */
+const courseUrl = (courseId: string) => `/courses/${courseId}/grades`;
 
 interface Props {
   learner: Learner | null;
+  /** Combined-program scenario active — scope to the learner's program. */
+  combined: boolean;
   pins: Record<string, Record<string, boolean>>;
-  /** courseId → override */
-  overrides: Record<string, GradeOverride>;
   lastUpdated: Date;
   onClose: () => void;
-  onViewArtifact: (kind: 'transcript' | 'certificate', learnerName: string) => void;
-  onSetOverride: (courseId: string, override: GradeOverride | null) => void;
+  onViewArtifact: (
+    kind: 'transcript' | 'certificate',
+    learnerName: string,
+    mode: 'preview' | 'published',
+  ) => void;
   onRegenerateGrades: () => Promise<{ changed: boolean }>;
 }
 
 export const GradebookDrawer = ({
   learner,
+  combined,
   pins,
-  overrides,
   lastUpdated,
   onClose,
   onViewArtifact,
-  onSetOverride,
   onRegenerateGrades,
 }: Props) => {
   const { tokens } = useThemeMode();
   const [openCourse, setOpenCourse] = useState<string | null>(null);
   const [regenerating, setRegenerating] = useState(false);
   const [regenResult, setRegenResult] = useState<'changed' | 'unchanged' | null>(null);
-  const [editingOverride, setEditingOverride] = useState<string | null>(null);
 
   if (!learner) return <Drawer anchor="right" open={false} onClose={onClose} />;
+
+  // Show only the courses + completion rules of THIS learner's program
+  // (full catalog when the combined scenario is off).
+  const categories = combined ? programCategories(getProgram(learner.programId)) : allCategories;
 
   const { gpa, totalGp, attempted, earned } = computeGpa(learner, categories, pins);
   const gpaPalette = gpa >= 3 ? tokens.success : gpa > 0 ? tokens.warning : tokens.info;
@@ -213,20 +211,34 @@ export const GradebookDrawer = ({
                 </Stack>
               </Stack>
 
-              {learner.certState === 'completed' && (
+              {learner.certState === 'completed' ? (
                 <Stack direction="row" spacing={2} sx={{ flexShrink: 0 }}>
                   <ArtifactCard
                     icon={<WorkspacePremiumOutlinedIcon sx={{ fontSize: 20 }} />}
                     label="Certificate"
                     publishedOn="2nd September 2025"
-                    onView={() => onViewArtifact('certificate', learner.name)}
+                    onView={() => onViewArtifact('certificate', learner.name, 'published')}
                   />
                   <ArtifactCard
                     icon={<DescriptionOutlinedIcon sx={{ fontSize: 20 }} />}
                     label="Transcript"
                     publishedOn="2nd September 2025"
-                    onView={() => onViewArtifact('transcript', learner.name)}
+                    onView={() => onViewArtifact('transcript', learner.name, 'published')}
                   />
+                </Stack>
+              ) : (
+                /* Not published yet — allow a draft preview of the artifacts. */
+                <Stack spacing={1} sx={{ flexShrink: 0, alignItems: 'flex-end' }}>
+                  <Button
+                    variant="outlined"
+                    startIcon={<VisibilityOutlinedIcon sx={{ fontSize: 18 }} />}
+                    onClick={() => onViewArtifact('certificate', learner.name, 'preview')}
+                  >
+                    Preview certificate &amp; transcript
+                  </Button>
+                  <Typography variant="caption" sx={{ color: 'text.secondary' }}>
+                    Draft — not yet published
+                  </Typography>
                 </Stack>
               )}
             </Stack>
@@ -318,17 +330,12 @@ export const GradebookDrawer = ({
                     const isOpen = openCourse === `${learner.sisId}:${co.id}`;
                     const isOmitted = omitted.has(co.id);
                     const isI = r.letter === 'I';
-                    const override = overrides[co.id] ?? null;
-                    const hasOverride = override !== null;
-                    const isEditingThis = editingOverride === co.id;
 
                     return (
                       <Box
                         key={co.id}
                         sx={(t) => ({
-                          border: `1px solid ${
-                            hasOverride ? t.palette.warning.light : t.palette.divider
-                          }`,
+                          border: `1px solid ${t.palette.divider}`,
                           borderRadius: 1,
                           mb: 2,
                           overflow: 'hidden',
@@ -380,139 +387,61 @@ export const GradebookDrawer = ({
                             />
                           )}
 
-                          {hasOverride && (
-                            <Chip
-                              size="small"
-                              label="Grade overridden"
-                              sx={{
-                                height: 22,
-                                fontSize: 11,
-                                fontWeight: 600,
-                                bgcolor: tokens.warning['shades-190-p'],
-                                color: tokens.warning['shades-160-p'],
-                              }}
-                            />
-                          )}
-
                           <Chip
                             size="small"
-                            label={isI && !hasOverride ? 'Incomplete' : 'Completed'}
+                            label={isI ? 'Incomplete' : 'Completed'}
                             sx={{
                               height: 22,
                               fontSize: 11,
                               fontWeight: 600,
-                              bgcolor:
-                                isI && !hasOverride
-                                  ? tokens.error['shades-190-p']
-                                  : tokens.success['shades-190-p'],
-                              color:
-                                isI && !hasOverride
-                                  ? tokens.error['shades-160-p']
-                                  : tokens.success['shades-160-p'],
+                              bgcolor: isI
+                                ? tokens.error['shades-190-p']
+                                : tokens.success['shades-190-p'],
+                              color: isI
+                                ? tokens.error['shades-160-p']
+                                : tokens.success['shades-160-p'],
                             }}
                           />
 
-                          {/* Grade display — crossed-out original + override when set */}
                           <Typography
                             variant="caption"
                             sx={{ color: 'text.secondary', whiteSpace: 'nowrap' }}
                           >
-                            {hasOverride ? (
-                              <>
-                                <Box
-                                  component="span"
-                                  sx={{ textDecoration: 'line-through', mr: 0.5, opacity: 0.55 }}
-                                >
-                                  {r.letter}
-                                </Box>
-                                {'→ '}
-                                {override!.letter} (
-                                {gradePoint[override!.letter].toFixed(2)})
-                              </>
-                            ) : (
-                              `Grade: ${r.letter} (${gradePoint[r.letter].toFixed(2)})`
-                            )}
+                            {`Grade: ${r.letter} (${gradePoint[r.letter].toFixed(2)})`}
                           </Typography>
 
-                          {/* Override edit button */}
-                          <Tooltip
-                            title={hasOverride ? 'Edit or clear grade override' : 'Override grade'}
-                          >
-                            <IconButton
-                              size="small"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setEditingOverride(isEditingThis ? null : co.id);
-                              }}
+                          {/* Grade edits happen at the course level — link out instead
+                              of overriding here. */}
+                          <Tooltip title="Open this course to edit grades">
+                            <Link
+                              href={courseUrl(co.id)}
+                              target="_blank"
+                              rel="noopener"
+                              underline="hover"
+                              onClick={(e) => e.stopPropagation()}
                               sx={{
-                                p: 0.5,
-                                color: hasOverride ? 'warning.main' : 'action.disabled',
-                                '&:hover': {
-                                  color: hasOverride ? 'warning.dark' : 'text.secondary',
-                                },
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 0.5,
+                                fontSize: 12,
+                                fontWeight: 600,
+                                whiteSpace: 'nowrap',
+                                flexShrink: 0,
                               }}
-                              aria-label={
-                                hasOverride ? 'Edit grade override' : 'Override grade'
-                              }
                             >
-                              <EditOutlinedIcon sx={{ fontSize: 15 }} />
-                            </IconButton>
+                              Go to course
+                              <OpenInNewIcon sx={{ fontSize: 14 }} />
+                            </Link>
                           </Tooltip>
 
                           {isOpen ? <ExpandLessIcon /> : <ExpandMoreIcon />}
                         </Stack>
 
-                        {/* Override reason strip */}
-                        {hasOverride && !isEditingThis && (
-                          <Stack
-                            direction="row"
-                            alignItems="flex-start"
-                            spacing={1}
-                            sx={(t) => ({
-                              px: 3,
-                              py: 1.5,
-                              borderTop: `1px solid ${t.palette.warning.light}`,
-                              bgcolor: tokens.warning['shades-190-p'],
-                            })}
-                          >
-                            <Typography
-                              variant="caption"
-                              sx={{ color: tokens.warning['shades-160-p'], fontWeight: 600, flexShrink: 0 }}
-                            >
-                              Reason:
-                            </Typography>
-                            <Typography
-                              variant="caption"
-                              sx={{ color: tokens.warning['shades-160-p'] }}
-                            >
-                              {override!.explanation}
-                            </Typography>
-                          </Stack>
-                        )}
-
-                        {/* Override edit panel */}
-                        {isEditingThis && (
-                          <OverridePanel
-                            originalLetter={r.letter}
-                            existing={override}
-                            onApply={(letter, explanation) => {
-                              onSetOverride(co.id, { letter, explanation });
-                              setEditingOverride(null);
-                            }}
-                            onClear={() => {
-                              onSetOverride(co.id, null);
-                              setEditingOverride(null);
-                            }}
-                            onCancel={() => setEditingOverride(null)}
-                            tokens={tokens}
-                          />
-                        )}
-
                         {isOpen && (
                           <CourseDetail
                             score={r.score}
                             max={co.max}
-                            isI={isI && !hasOverride}
+                            isI={isI}
                             credit={co.credit ?? 1}
                             transferred={r.transferred}
                             tokens={tokens}
@@ -528,109 +457,6 @@ export const GradebookDrawer = ({
         </Box>
       </Stack>
     </Drawer>
-  );
-};
-
-/* ---- Override edit panel ------------------------------------------ */
-
-const OverridePanel = ({
-  originalLetter,
-  existing,
-  onApply,
-  onClear,
-  onCancel,
-  tokens,
-}: {
-  originalLetter: LetterGrade;
-  existing: GradeOverride | null;
-  onApply: (letter: LetterGrade, explanation: string) => void;
-  onClear: () => void;
-  onCancel: () => void;
-  tokens: ReturnType<typeof useThemeMode>['tokens'];
-}) => {
-  const [letter, setLetter] = useState<LetterGrade>(existing?.letter ?? originalLetter);
-  const [explanation, setExplanation] = useState(existing?.explanation ?? '');
-  const valid = explanation.trim().length > 0;
-
-  return (
-    <Box
-      sx={(t) => ({
-        p: 3,
-        borderTop: `1px solid ${t.palette.warning.light}`,
-        bgcolor: tokens.warning['shades-190-p'],
-      })}
-      onClick={(e) => e.stopPropagation()}
-    >
-      <Typography
-        variant="caption"
-        sx={{
-          fontWeight: 700,
-          color: tokens.warning['shades-160-p'],
-          display: 'block',
-          mb: 2,
-          textTransform: 'uppercase',
-          letterSpacing: 0.5,
-        }}
-      >
-        Override Grade
-      </Typography>
-
-      <Stack spacing={2}>
-        <Stack direction="row" spacing={2} alignItems="center">
-          <FormControl size="small" sx={{ minWidth: 160, bgcolor: 'background.paper', borderRadius: 1 }}>
-            <InputLabel>Override to</InputLabel>
-            <Select
-              value={letter}
-              label="Override to"
-              onChange={(e) => setLetter(e.target.value as LetterGrade)}
-            >
-              {ALL_GRADES.map((g) => (
-                <MenuItem key={g} value={g}>
-                  {g} &nbsp;
-                  <Box component="span" sx={{ color: 'text.secondary', fontSize: 12 }}>
-                    ({gradePoint[g].toFixed(2)})
-                  </Box>
-                </MenuItem>
-              ))}
-            </Select>
-          </FormControl>
-          <Typography variant="caption" sx={{ color: tokens.warning['shades-160-p'] }}>
-            Original: <strong>{originalLetter}</strong> ({gradePoint[originalLetter].toFixed(2)})
-          </Typography>
-        </Stack>
-
-        <TextField
-          size="small"
-          label="Reason for override (required)"
-          multiline
-          minRows={2}
-          value={explanation}
-          onChange={(e) => setExplanation(e.target.value)}
-          placeholder="e.g. Grading dispute resolved — additional assessment submitted and reviewed."
-          sx={{ bgcolor: 'background.paper', borderRadius: 1 }}
-          fullWidth
-        />
-
-        <Stack direction="row" spacing={1} justifyContent="flex-end">
-          {existing && (
-            <Button size="small" color="error" onClick={onClear}>
-              Clear Override
-            </Button>
-          )}
-          <Button size="small" onClick={onCancel}>
-            Cancel
-          </Button>
-          <Button
-            size="small"
-            variant="contained"
-            disabled={!valid}
-            onClick={() => onApply(letter, explanation.trim())}
-          >
-            Apply Override
-          </Button>
-        </Stack>
-      </Stack>
-    </Box>
   );
 };
 
@@ -749,11 +575,18 @@ const CourseDetail = ({ score, max, isI, credit, transferred, tokens }: DetailPr
           >
             Carried forward from previous batch
           </Typography>
+          {transferred.originalLabel && (
+            <Typography variant="caption" sx={{ color: tokens.info['shades-160-p'], display: 'block' }}>
+              Originally taken as: <strong>{transferred.originalLabel}</strong>
+            </Typography>
+          )}
           <Typography variant="caption" sx={{ color: tokens.info['shades-160-p'], display: 'block' }}>
             Batch: {transferred.batchName} · Completed on: {transferred.completedOn}
-            {transferred.originalMax && transferred.originalMax !== max
-              ? ` · Original total: ${transferred.originalMax}`
-              : ''}
+            {transferred.originalScore != null && transferred.originalMax
+              ? ` · Marks: ${transferred.originalScore} / ${transferred.originalMax}`
+              : transferred.originalMax && transferred.originalMax !== max
+                ? ` · Original total: ${transferred.originalMax}`
+                : ''}
           </Typography>
         </Box>
       )}

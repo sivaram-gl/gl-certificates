@@ -52,7 +52,7 @@ export const Sidebar = () => (
     })}
   >
     <Box sx={{ pb: 2 }}>
-      <Box component="img" src="/great-learning-mark.svg" alt="Great Learning" sx={{ width: 40, height: 40, display: 'block' }} />
+      <Box component="img" src={`${import.meta.env.BASE_URL}great-learning-mark.svg`} alt="Great Learning" sx={{ width: 40, height: 40, display: 'block' }} />
     </Box>
     {items.map((it) => (
       <Stack

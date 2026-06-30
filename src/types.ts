@@ -56,6 +56,14 @@ export interface PrevBatchInfo {
   completedOn: string;
   /** The course max in the prev batch — only included when it differs from current. */
   originalMax?: number;
+  /**
+   * The course name as it was in the previous batch. Transferred learners should
+   * see the *old* course name (the one they were actually graded under), not the
+   * renamed current-batch course.
+   */
+  originalLabel?: string;
+  /** The raw marks scored in the previous batch (against `originalMax`). */
+  originalScore?: number;
 }
 
 /** Per-learner result for one course. */
@@ -74,6 +82,8 @@ export type LearnerBadge = 'Dropped' | 'Deferred' | 'Transferred';
 export interface Learner {
   sisId: string;
   name: string;
+  /** The program this learner is enrolled in (combined-program scenario). */
+  programId: string;
   certState: ProgramState;
   /** Cohort-level badges (not per-course). */
   badge?: LearnerBadge;
@@ -81,5 +91,12 @@ export interface Learner {
   changed?: boolean;
   /** Manually flagged as failing program completion criterion (different from cohort badge). */
   criterionFailure?: boolean;
+  /**
+   * Program fee is not fully paid. Payment is *not yet* part of certificate
+   * eligibility validation (planned), but it gates the normal publish flow:
+   * such a learner can only be published via the role-gated "publish without
+   * payment check" bypass.
+   */
+  paymentPending?: boolean;
   results: CourseResult[];
 }

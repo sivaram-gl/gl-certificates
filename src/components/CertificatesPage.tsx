@@ -51,12 +51,12 @@ import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
 import RestartAltOutlinedIcon from '@mui/icons-material/RestartAltOutlined';
 import ScheduleIcon from '@mui/icons-material/Schedule';
 import { allCourses, categories } from '../data/categories';
+import { programs, getProgram, programCategories } from '../data/programs';
 import { learners } from '../data/learners';
 import { downloadEditableCsv, downloadTranscriptCsv } from '../data/csv';
 import { computeGpa, omittedCourseIds } from '../data/omission';
 import { useThemeMode } from '../theme/ThemeContext';
 import type { Learner, LetterGrade, ProgramStage, ProgramState } from '../types';
-import type { GradeOverride } from './GradebookDrawer';
 import { CategoryHeader } from './CategoryHeader';
 import { CourseColHeader } from './CourseColHeader';
 import { GradeCell } from './GradeCell';
@@ -69,9 +69,6 @@ import { LearnerAvatar } from './LearnerAvatar';
 
 /** Per-learner per-category, per-course id, omit pin override. */
 type PinMap = Record<string /* sisId */, Record<string /* catKey */, Record<string /* courseId */, boolean>>>;
-
-/** Per-learner per-course grade overrides. */
-type OverrideMap = Record<string /* sisId */, Record<string /* courseId */, GradeOverride>>;
 
 const fmtTs = (d: Date) => {
   const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
@@ -105,6 +102,16 @@ const ineligibilityReason = (l: Learner): string | null => {
 };
 const isEligible = (l: Learner) => ineligibilityReason(l) === null;
 
+/**
+ * Whether the current user may publish a certificate while the program fee is
+ * still pending. In production this is derived from the signed-in user's roles
+ * (a small set of internal/ops roles); mocked here for the prototype.
+ *
+ * Note: payment is NOT yet part of {@link ineligibilityReason} — it only gates
+ * the publish action, and only for fee-pending learners.
+ */
+const CAN_BYPASS_PAYMENT = true;
+
 export const CertificatesPage = () => {
   const { tokens } = useThemeMode();
   const [stage, setStage] = useState<ProgramStage>('ongoing-ready');
@@ -121,6 +128,8 @@ export const CertificatesPage = () => {
     kind: 'transcript' | 'certificate';
     learnerName: string;
     publishedOn: string;
+    /** 'preview' = draft, not yet published; 'published' = live artifact. */
+    mode: 'preview' | 'published';
   } | null>(null);
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
   const [toast, setToast] = useState('');
@@ -130,7 +139,6 @@ export const CertificatesPage = () => {
     () => new Set(),
   );
   const [republishingRowId, setRepublishingRowId] = useState<string | null>(null);
-  const [overrides, setOverrides] = useState<OverrideMap>({});
   const [learnerLastUpdated, setLearnerLastUpdated] = useState<Record<string, Date>>(
     () => {
       const base = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
@@ -143,7 +151,11 @@ export const CertificatesPage = () => {
     () => new Date(Date.now() - 2 * 24 * 60 * 60 * 1000), // mock: last updated 2 days ago
   );
   const [issueDateOpen, setIssueDateOpen] = useState(false);
-  const [pendingPublish, setPendingPublish] = useState<{ learner: Learner; isRepublish: boolean } | null>(null);
+  const [pendingPublish, setPendingPublish] = useState<{ learner: Learner; isRepublish: boolean; bypassPayment: boolean } | null>(null);
+  /** Combined-program scenario toggle (driven from the stage FAB). */
+  const [combined, setCombined] = useState(true);
+  /** 'all' = combined view (every program); otherwise a single program id. */
+  const [programFilter, setProgramFilter] = useState<string>('all');
 
   const showCerts = stage === 'released' || stage === 'completed';
   const showBulkActions = showCerts;
@@ -154,10 +166,24 @@ export const CertificatesPage = () => {
     return 'ongoing';
   };
 
+  // Columns shown in the table. Combined view shows the union (the shared
+  // catalog); a single-program view shows only that program's courses + rules.
+  // When the combined scenario is off, it's a single normal program (full catalog).
+  const displayCategories = useMemo(
+    () =>
+      !combined || programFilter === 'all'
+        ? categories
+        : programCategories(getProgram(programFilter)),
+    [combined, programFilter],
+  );
+
   const visibleLearners: Learner[] = useMemo(
-    () => learners.map((l) => ({ ...l, certState: stageToCertState(l) })),
+    () =>
+      learners
+        .filter((l) => !combined || programFilter === 'all' || l.programId === programFilter)
+        .map((l) => ({ ...l, certState: stageToCertState(l) })),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [stage],
+    [stage, combined, programFilter],
   );
 
   const inProgressCourseCount = useMemo(
@@ -226,21 +252,6 @@ export const CertificatesPage = () => {
     }, 3200);
   }, [visibleLearners.length]);
 
-  const handleSetOverride = useCallback(
-    (sisId: string, courseId: string, override: GradeOverride | null) => {
-      setOverrides((prev) => {
-        const learnerOvr = { ...(prev[sisId] ?? {}) };
-        if (override === null) {
-          delete learnerOvr[courseId];
-        } else {
-          learnerOvr[courseId] = override;
-        }
-        return { ...prev, [sisId]: learnerOvr };
-      });
-    },
-    [],
-  );
-
   const handleRegenerateGrades = useCallback(
     async (sisId: string, name: string): Promise<{ changed: boolean }> => {
       await new Promise<void>((r) => setTimeout(r, 2200));
@@ -253,17 +264,21 @@ export const CertificatesPage = () => {
     [],
   );
 
-  const handleOpenPublishDialog = useCallback((learner: Learner, isRepublish: boolean) => {
-    setPendingPublish({ learner, isRepublish });
-    setIssueDateOpen(true);
-  }, []);
+  const handleOpenPublishDialog = useCallback(
+    (learner: Learner, isRepublish: boolean, bypassPayment = false) => {
+      setPendingPublish({ learner, isRepublish, bypassPayment });
+      setIssueDateOpen(true);
+    },
+    [],
+  );
 
   const handleConfirmPublish = useCallback(
-    (issueDate: string, yearOfPassing: string) => {
+    (issueDate: string, yearOfPassing: string, bypassReason: string | null) => {
       if (!pendingPublish) return;
       const { learner, isRepublish } = pendingPublish;
       setIssueDateOpen(false);
       setPendingPublish(null);
+      const bypassNote = bypassReason ? ' · fee-pending override' : '';
       if (isRepublish) {
         if (republishingRowId) return;
         setRepublishingRowId(learner.sisId);
@@ -271,13 +286,13 @@ export const CertificatesPage = () => {
         setTimeout(() => {
           setRepublishingRowId(null);
           setBusyToast(null);
-          setToast(`Republished for ${learner.name} · ${yearOfPassing} · ${issueDate}`);
+          setToast(`Republished for ${learner.name} · ${yearOfPassing} · ${issueDate}${bypassNote}`);
         }, 1800);
       } else {
         setBusyToast(`Publishing certificate & transcript for ${learner.name}…`);
         setTimeout(() => {
           setBusyToast(null);
-          setToast(`Published for ${learner.name} · ${yearOfPassing} · ${issueDate}`);
+          setToast(`Published for ${learner.name} · ${yearOfPassing} · ${issueDate}${bypassNote}`);
         }, 1800);
       }
     },
@@ -306,6 +321,20 @@ export const CertificatesPage = () => {
 
   return (
     <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+      {/* Program tabs — page-level nav at the very top (combined scenario). */}
+      {combined && (
+        <Box sx={(t) => ({ px: 4, pt: 1, borderBottom: `1px solid ${t.palette.divider}`, flexShrink: 0 })}>
+          <ProgramTabs
+            value={programFilter}
+            onChange={(v) => {
+              setProgramFilter(v);
+              setSelected({});
+              setOpenLearnerIdx(null);
+            }}
+          />
+        </Box>
+      )}
+
       {/* Header row — title left, search + more right */}
       <Stack
         direction="row"
@@ -421,6 +450,7 @@ export const CertificatesPage = () => {
           flex: 1,
           minHeight: 0,
           mx: 4,
+          mt: 3,
           border: `1px solid ${t.palette.divider}`,
           borderRadius: 1,
           overflow: 'hidden',
@@ -512,7 +542,7 @@ export const CertificatesPage = () => {
                     Certificates &amp; Transcripts
                   </Box>
                 )}
-                {categories.map((cat) => (
+                {displayCategories.map((cat) => (
                   <CategoryHeader key={cat.key} category={cat} />
                 ))}
               </tr>
@@ -525,7 +555,7 @@ export const CertificatesPage = () => {
                     <SubHead last>Certificate</SubHead>
                   </>
                 )}
-                {categories.map((cat) =>
+                {displayCategories.map((cat) =>
                   cat.courses.map((co) => (
                     <CourseColHeader
                       key={co.id}
@@ -547,6 +577,9 @@ export const CertificatesPage = () => {
                   index={i}
                   selected={!!selected[learner.sisId]}
                   showCerts={showCerts}
+                  columns={displayCategories}
+                  combined={combined}
+                  showProgram={combined && programFilter === 'all'}
                   pinsForLearner={pins[learner.sisId] ?? {}}
                   onToggleSel={() => toggleSel(learner.sisId)}
                   onOpen={() => setOpenLearnerIdx(i)}
@@ -554,11 +587,20 @@ export const CertificatesPage = () => {
                   recomputingCourseIds={recomputingCourseIds}
                   republishing={republishingRowId === learner.sisId}
                   onPublishRow={() => handleOpenPublishDialog(learner, false)}
+                  onBypassPublishRow={() => handleOpenPublishDialog(learner, false, true)}
+                  canBypassPayment={CAN_BYPASS_PAYMENT}
                   onRepublishRow={() => {
                     if (republishingRowId) return;
                     handleOpenPublishDialog(learner, true);
                   }}
-                  onViewArtifact={(kind) => setPreview({ kind, learnerName: learner.name, publishedOn: '2nd September 2025' })}
+                  onViewArtifact={(kind, mode) =>
+                    setPreview({
+                      kind,
+                      learnerName: learner.name,
+                      publishedOn: '2nd September 2025',
+                      mode,
+                    })
+                  }
                 />
               ))}
             </tbody>
@@ -588,25 +630,17 @@ export const CertificatesPage = () => {
       {/* Drawers + dialogs + fab */}
       <GradebookDrawer
         learner={openLearnerIdx != null ? visibleLearners[openLearnerIdx] : null}
+        combined={combined}
         pins={openLearnerIdx != null ? pins[visibleLearners[openLearnerIdx].sisId] ?? {} : {}}
-        overrides={
-          openLearnerIdx != null
-            ? overrides[visibleLearners[openLearnerIdx].sisId] ?? {}
-            : {}
-        }
         lastUpdated={
           openLearnerIdx != null
             ? learnerLastUpdated[visibleLearners[openLearnerIdx].sisId] ?? gradebookLastUpdated
             : gradebookLastUpdated
         }
         onClose={() => setOpenLearnerIdx(null)}
-        onViewArtifact={(kind, learnerName) =>
-          setPreview({ kind, learnerName, publishedOn: '2nd September 2025' })
+        onViewArtifact={(kind, learnerName, mode) =>
+          setPreview({ kind, learnerName, publishedOn: '2nd September 2025', mode })
         }
-        onSetOverride={(courseId, override) => {
-          if (openLearnerIdx == null) return;
-          handleSetOverride(visibleLearners[openLearnerIdx].sisId, courseId, override);
-        }}
         onRegenerateGrades={async () => {
           if (openLearnerIdx == null) return { changed: false };
           const l = visibleLearners[openLearnerIdx];
@@ -677,6 +711,7 @@ export const CertificatesPage = () => {
         open={issueDateOpen}
         learner={pendingPublish?.learner ?? null}
         isRepublish={pendingPublish?.isRepublish ?? false}
+        bypassPayment={pendingPublish?.bypassPayment ?? false}
         onClose={() => { setIssueDateOpen(false); setPendingPublish(null); }}
         onConfirm={handleConfirmPublish}
       />
@@ -685,6 +720,13 @@ export const CertificatesPage = () => {
         stage={stage}
         onChangeStage={(s: ProgramStage) => {
           setStage(s);
+          setSelected({});
+          setOpenLearnerIdx(null);
+        }}
+        combined={combined}
+        onToggleCombined={(v) => {
+          setCombined(v);
+          setProgramFilter('all');
           setSelected({});
           setOpenLearnerIdx(null);
         }}
@@ -755,11 +797,56 @@ const SubHead = ({ children, last }: { children: React.ReactNode; last?: boolean
   </Box>
 );
 
+/* ----------------------------------------------------------------- */
+/* Program tabs — switch between the combined view and a single        */
+/* constituent program.                                                */
+/* ----------------------------------------------------------------- */
+
+const ProgramTabs = ({
+  value,
+  onChange,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+}) => {
+  const countFor = (id: string) => learners.filter((l) => l.programId === id).length;
+  return (
+    <Tabs
+      value={value}
+      onChange={(_, v) => onChange(v)}
+      variant="scrollable"
+      scrollButtons="auto"
+      sx={{
+        minHeight: 36,
+        flexShrink: 0,
+        '& .MuiTab-root': {
+          minHeight: 36,
+          textTransform: 'none',
+          fontWeight: 600,
+          fontSize: 13,
+          py: 0,
+        },
+      }}
+    >
+      <Tab value="all" label={`All (${learners.length})`} />
+      {programs.map((p) => (
+        <Tab key={p.id} value={p.id} label={`${p.short} (${countFor(p.id)})`} />
+      ))}
+    </Tabs>
+  );
+};
+
 interface RowProps {
   learner: Learner;
   index: number;
   selected: boolean;
   showCerts: boolean;
+  /** Column layout (union in combined view, program subset otherwise). */
+  columns: typeof categories;
+  /** Combined-program scenario active. When off, behaves as one normal program. */
+  combined: boolean;
+  /** Whether to show the program chip on the name cell (combined view). */
+  showProgram: boolean;
   pinsForLearner: Record<string, Record<string, boolean>>;
   onToggleSel: () => void;
   onOpen: () => void;
@@ -767,14 +854,19 @@ interface RowProps {
   recomputingCourseIds: Set<string>;
   republishing: boolean;
   onPublishRow: () => void;
+  onBypassPublishRow: () => void;
+  canBypassPayment: boolean;
   onRepublishRow: () => void;
-  onViewArtifact: (kind: 'transcript' | 'certificate') => void;
+  onViewArtifact: (kind: 'transcript' | 'certificate', mode: 'preview' | 'published') => void;
 }
 
 const LearnerRow = ({
   learner,
   selected,
   showCerts,
+  columns,
+  combined,
+  showProgram,
   pinsForLearner,
   onToggleSel,
   onOpen,
@@ -782,6 +874,8 @@ const LearnerRow = ({
   recomputingCourseIds,
   republishing,
   onPublishRow,
+  onBypassPublishRow,
+  canBypassPayment,
   onRepublishRow,
   onViewArtifact,
 }: RowProps) => {
@@ -790,6 +884,13 @@ const LearnerRow = ({
   const isReady = learner.certState === 'ready';
   const isCompleted = learner.certState === 'completed';
   const isInactive = !!learner.badge && learner.badge !== 'Transferred';
+
+  // This learner's own program defines which courses apply and which rules
+  // govern omission — even when the table shows the union of all programs.
+  // When the combined scenario is off, it's one normal program (full catalog).
+  const learnerProgram = getProgram(learner.programId);
+  const learnerCats = combined ? programCategories(learnerProgram) : categories;
+  const catByKey = new Map(learnerCats.map((c) => [c.key, c]));
 
   // Sticky cells need a fully opaque background so horizontally-scrolled
   // content does not bleed through.
@@ -860,6 +961,21 @@ const LearnerRow = ({
             {learner.name}
           </Typography>
           {learner.badge && <BadgeChip kind={learner.badge} />}
+          {showProgram && (
+            <Tooltip title={learnerProgram.name}>
+              <Chip
+                size="small"
+                label={learnerProgram.short}
+                sx={(t) => ({
+                  height: 20,
+                  fontSize: 10,
+                  fontWeight: 600,
+                  bgcolor: t.palette.action.hover,
+                  color: 'text.secondary',
+                })}
+              />
+            </Tooltip>
+          )}
         </Stack>
       </Box>
 
@@ -873,11 +989,14 @@ const LearnerRow = ({
               state={learner.certState}
               changed={!!learner.changed}
               eligibilityReason={ineligibilityReason(learner)}
+              paymentPending={!!learner.paymentPending}
+              canBypassPayment={canBypassPayment}
               publishedOn={isCompleted ? '2 Sep 2025' : null}
               republishing={republishing}
               onPublish={() => onPublishRow()}
+              onBypassPublish={() => onBypassPublishRow()}
               onRepublish={() => onRepublishRow()}
-              onView={() => onViewArtifact('transcript')}
+              onView={(mode) => onViewArtifact('transcript', mode)}
             />
           </Cell>
           <Cell last>
@@ -886,24 +1005,31 @@ const LearnerRow = ({
               state={learner.certState}
               changed={!!learner.changed}
               eligibilityReason={ineligibilityReason(learner)}
+              paymentPending={!!learner.paymentPending}
+              canBypassPayment={canBypassPayment}
               publishedOn={isCompleted ? '4 Sep 2025' : null}
               republishing={republishing}
               onPublish={() => onPublishRow()}
+              onBypassPublish={() => onBypassPublishRow()}
               onRepublish={() => onRepublishRow()}
-              onView={() => onViewArtifact('certificate')}
+              onView={(mode) => onViewArtifact('certificate', mode)}
             />
           </Cell>
         </>
       )}
 
-      {categories.map((cat) => {
-        const omitted = omittedCourseIds(learner, cat, pinsForLearner[cat.key]);
+      {columns.map((col) => {
+        // The learner's own version of this category (subset of courses + the
+        // program's rule). May be undefined if their program lacks the category.
+        const lcat = catByKey.get(col.key);
+        const omitted = lcat
+          ? omittedCourseIds(learner, lcat, pinsForLearner[lcat.key])
+          : new Set<string>();
         // Swap candidates differ per rule:
-        //  - allow_fails: candidates are other IC grades in the category (you can move
-        //                 the dropped slot to a different IC).
+        //  - allow_fails: candidates are other IC grades in the category.
         //  - best_n     : candidates are non-omitted (currently kept) courses.
         const enrich = (id: string) => {
-          const co = cat.courses.find((c) => c.id === id)!;
+          const co = lcat!.courses.find((c) => c.id === id)!;
           const r = learner.results.find((x) => x.courseId === id);
           return {
             id: co.id,
@@ -914,32 +1040,56 @@ const LearnerRow = ({
           };
         };
         let swapCandidates: ReturnType<typeof enrich>[] = [];
-        if (cat.rule.kind === 'allow_fails') {
-          swapCandidates = cat.courses
+        if (lcat?.rule.kind === 'allow_fails') {
+          swapCandidates = lcat.courses
             .filter((c) => {
               const r = learner.results.find((x) => x.courseId === c.id);
               return r?.letter === 'I';
             })
             .map((c) => enrich(c.id));
-        } else if (cat.rule.kind === 'best_n') {
-          swapCandidates = cat.courses
+        } else if (lcat?.rule.kind === 'best_n') {
+          swapCandidates = lcat.courses
             .filter((c) => !omitted.has(c.id))
             .map((c) => enrich(c.id));
         }
-        return cat.courses.map((co) => {
+        const canSwap = swapCandidates.length > 1 && lcat?.rule.kind !== 'none';
+        return col.courses.map((co) => {
+          // Course not part of this learner's program → not applicable.
+          const applicable = !!lcat?.courses.some((c) => c.id === co.id);
+          if (!applicable) {
+            return (
+              <Box
+                key={co.id}
+                component="td"
+                sx={(t) => ({
+                  p: 3,
+                  verticalAlign: 'middle',
+                  textAlign: 'center',
+                  color: 'text.disabled',
+                  fontSize: 12,
+                  borderRight: `1px solid ${t.palette.divider}`,
+                  borderBottom: `1px solid ${t.palette.divider}`,
+                  bgcolor: t.palette.action.hover,
+                })}
+              >
+                <Tooltip title="Not part of this learner's program">
+                  <span>N/A</span>
+                </Tooltip>
+              </Box>
+            );
+          }
           const r = learner.results.find((x) => x.courseId === co.id);
-          const canSwap = swapCandidates.length > 1 && cat.rule.kind !== 'none';
           return (
             <GradeCell
               key={co.id}
               course={co}
               result={r}
-              category={cat}
+              category={lcat!}
               omitted={omitted}
               isInactive={isInactive}
               canSwapOmit={canSwap}
               swapCandidates={swapCandidates}
-              onSwapOmit={(newId, curId) => onSwapOmit(cat.key, newId, curId)}
+              onSwapOmit={(newId, curId) => onSwapOmit(lcat!.key, newId, curId)}
               recomputing={recomputingCourseIds.has(co.id)}
             />
           );
@@ -1027,8 +1177,11 @@ const CertActionLink = ({
   changed,
   publishedOn,
   eligibilityReason,
+  paymentPending,
+  canBypassPayment,
   republishing,
   onPublish,
+  onBypassPublish,
   onRepublish,
   onView,
 }: {
@@ -1037,15 +1190,51 @@ const CertActionLink = ({
   changed: boolean;
   publishedOn: string | null;
   eligibilityReason: string | null;
+  paymentPending: boolean;
+  canBypassPayment: boolean;
   republishing: boolean;
   onPublish: () => void;
+  onBypassPublish: () => void;
   onRepublish: () => void;
-  onView: () => void;
+  onView: (mode: 'preview' | 'published') => void;
 }) => {
   if (state === 'ongoing') return <Typography sx={{ color: 'text.disabled' }}>—</Typography>;
   if (state === 'ready') {
     const ineligible = !!eligibilityReason;
-    return (
+    // Fee-pending learners can't be published through the normal flow. Only
+    // privileged roles get a small bypass button (confirmation + reason).
+    const blockedByPayment = !ineligible && paymentPending;
+    const publishButton = blockedByPayment ? (
+      canBypassPayment ? (
+        <Tooltip title="Fee pending — publish using the payment-check bypass">
+          <Button
+            size="small"
+            variant="outlined"
+            color="warning"
+            sx={{ minWidth: 0, px: 2, py: 1, whiteSpace: 'nowrap' }}
+            onClick={(e) => {
+              e.stopPropagation();
+              onBypassPublish();
+            }}
+          >
+            Publish (fee pending)
+          </Button>
+        </Tooltip>
+      ) : (
+        <Tooltip title="Program fee is pending — payment required before this certificate can be published.">
+          <span>
+            <Button
+              size="small"
+              variant="outlined"
+              disabled
+              sx={{ minWidth: 0, px: 3, py: 1 }}
+            >
+              Publish
+            </Button>
+          </span>
+        </Tooltip>
+      )
+    ) : (
       <Tooltip title={eligibilityReason ?? ''} disableHoverListener={!ineligible}>
         <span>
           <Button
@@ -1063,6 +1252,7 @@ const CertActionLink = ({
         </span>
       </Tooltip>
     );
+    return publishButton;
   }
   return (
     <Stack spacing={0.25}>
@@ -1072,7 +1262,7 @@ const CertActionLink = ({
           component="button"
           onClick={(e) => {
             e.stopPropagation();
-            onView();
+            onView('published');
           }}
           sx={{
             color: 'primary.main',
@@ -1788,13 +1978,16 @@ interface PreviewProps {
     kind: 'transcript' | 'certificate';
     learnerName: string;
     publishedOn: string;
+    mode: 'preview' | 'published';
   } | null;
   onClose: () => void;
 }
 
+// Prefix with Vite's base URL — the app is served from /olympus-certificates/,
+// so root-absolute paths like /certificate.png would 404.
 const ARTIFACT_SRC: Record<'certificate' | 'transcript', string> = {
-  certificate: '/certificate.png',
-  transcript: '/Transcript.jpg',
+  certificate: `${import.meta.env.BASE_URL}certificate.png`,
+  transcript: `${import.meta.env.BASE_URL}Transcript.jpg`,
 };
 
 const ArtifactPreviewDialog = ({ preview, onClose }: PreviewProps) => {
@@ -1810,6 +2003,7 @@ const ArtifactPreviewDialog = ({ preview, onClose }: PreviewProps) => {
   if (!preview && lastKeyRef.current !== null) lastKeyRef.current = null;
 
   const src = ARTIFACT_SRC[tab];
+  const isPreview = preview?.mode === 'preview';
 
   return (
     <Dialog
@@ -1823,12 +2017,24 @@ const ArtifactPreviewDialog = ({ preview, onClose }: PreviewProps) => {
         <Stack direction="row" alignItems="center" spacing={2}>
           {preview && <LearnerAvatar name={preview.learnerName} size={32} />}
           <Stack spacing={0.25} sx={{ minWidth: 0 }}>
-            <Typography variant="subtitle1" sx={{ fontWeight: 700, lineHeight: 1.2 }}>
-              {preview?.learnerName ?? ''}
-            </Typography>
+            <Stack direction="row" alignItems="center" spacing={1.5}>
+              <Typography variant="subtitle1" sx={{ fontWeight: 700, lineHeight: 1.2 }}>
+                {preview?.learnerName ?? ''}
+              </Typography>
+              {isPreview && (
+                <Chip
+                  size="small"
+                  label="PREVIEW"
+                  color="warning"
+                  sx={{ height: 20, fontSize: 10, fontWeight: 700, letterSpacing: 0.5 }}
+                />
+              )}
+            </Stack>
             {preview && (
               <Typography variant="caption" sx={{ color: 'text.secondary' }}>
-                Published on {preview.publishedOn}
+                {isPreview
+                  ? 'Draft — not yet published'
+                  : `Published on ${preview.publishedOn}`}
               </Typography>
             )}
           </Stack>
@@ -1857,38 +2063,88 @@ const ArtifactPreviewDialog = ({ preview, onClose }: PreviewProps) => {
         </Tabs>
       </DialogTitle>
       <DialogContent dividers sx={{ p: 0, bgcolor: 'background.default' }}>
+        {isPreview && (
+          <Alert severity="info" variant="outlined" sx={{ mx: 4, mt: 3, py: 0.5 }}>
+            <Typography variant="caption">
+              This is a draft preview generated from the current grades. It is{' '}
+              <strong>not visible to the learner</strong> and has no issue date until you publish.
+            </Typography>
+          </Alert>
+        )}
         <Stack
           sx={{
             p: 4,
             alignItems: 'center',
           }}
         >
-          <Box
-            component="img"
-            src={src}
-            alt={tab === 'certificate' ? 'Certificate' : 'Transcript'}
-            sx={(t) => ({
-              maxWidth: '100%',
-              width: 'auto',
-              maxHeight: tab === 'transcript' ? 'none' : '78vh',
-              objectFit: 'contain',
-              border: `1px solid ${t.palette.divider}`,
-              bgcolor: '#fff',
-              boxShadow: t.shadows[3],
-            })}
-          />
+          <Box sx={{ position: 'relative', display: 'inline-block', maxWidth: '100%' }}>
+            <Box
+              component="img"
+              src={src}
+              alt={tab === 'certificate' ? 'Certificate' : 'Transcript'}
+              sx={(t) => ({
+                display: 'block',
+                maxWidth: '100%',
+                width: 'auto',
+                maxHeight: tab === 'transcript' ? 'none' : '78vh',
+                objectFit: 'contain',
+                border: `1px solid ${t.palette.divider}`,
+                bgcolor: '#fff',
+                boxShadow: t.shadows[3],
+              })}
+            />
+            {isPreview && (
+              <Box
+                aria-hidden
+                sx={{
+                  position: 'absolute',
+                  inset: 0,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  pointerEvents: 'none',
+                  overflow: 'hidden',
+                }}
+              >
+                <Typography
+                  sx={{
+                    transform: 'rotate(-30deg)',
+                    fontSize: { xs: 48, md: 88 },
+                    fontWeight: 800,
+                    letterSpacing: 8,
+                    color: 'rgba(120, 120, 120, 0.18)',
+                    textTransform: 'uppercase',
+                    userSelect: 'none',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  Preview
+                </Typography>
+              </Box>
+            )}
+          </Box>
         </Stack>
       </DialogContent>
       <DialogActions sx={{ px: 3, py: 2 }}>
-        <Button
-          variant="outlined"
-          startIcon={<DownloadIcon />}
-          component="a"
-          href={src}
-          download
-        >
-          Download {tab === 'certificate' ? 'Certificate' : 'Transcript'}
-        </Button>
+        {isPreview ? (
+          <Tooltip title="Downloads are available once the certificate is published">
+            <span>
+              <Button variant="outlined" startIcon={<DownloadIcon />} disabled>
+                Download {tab === 'certificate' ? 'Certificate' : 'Transcript'}
+              </Button>
+            </span>
+          </Tooltip>
+        ) : (
+          <Button
+            variant="outlined"
+            startIcon={<DownloadIcon />}
+            component="a"
+            href={src}
+            download
+          >
+            Download {tab === 'certificate' ? 'Certificate' : 'Transcript'}
+          </Button>
+        )}
         <Button variant="contained" onClick={onClose}>
           Close
         </Button>
@@ -2172,8 +2428,9 @@ interface ConfirmIssueDateProps {
   open: boolean;
   learner: Learner | null;
   isRepublish: boolean;
+  bypassPayment: boolean;
   onClose: () => void;
-  onConfirm: (issueDate: string, yearOfPassing: string) => void;
+  onConfirm: (issueDate: string, yearOfPassing: string, bypassReason: string | null) => void;
 }
 
 const DEFAULT_YEAR_OF_PASSING = 'August, 2025';
@@ -2182,6 +2439,7 @@ const ConfirmIssueDateDialog = ({
   open,
   learner,
   isRepublish,
+  bypassPayment,
   onClose,
   onConfirm,
 }: ConfirmIssueDateProps) => {
@@ -2189,6 +2447,7 @@ const ConfirmIssueDateDialog = ({
   const [yearOfPassing, setYearOfPassing] = useState(DEFAULT_YEAR_OF_PASSING);
   const [editingDate, setEditingDate] = useState(false);
   const [editingYear, setEditingYear] = useState(false);
+  const [bypassReason, setBypassReason] = useState('');
 
   useEffect(() => {
     if (open) {
@@ -2196,11 +2455,13 @@ const ConfirmIssueDateDialog = ({
       setYearOfPassing(DEFAULT_YEAR_OF_PASSING);
       setEditingDate(false);
       setEditingYear(false);
+      setBypassReason('');
     }
   }, [open]);
 
   const today = todayIso();
   const isFuture = issueDate > today;
+  const bypassReasonValid = !bypassPayment || bypassReason.trim().length > 0;
 
   return (
     <Dialog open={open} onClose={onClose} maxWidth="xs" fullWidth>
@@ -2214,6 +2475,31 @@ const ConfirmIssueDateDialog = ({
               <LearnerAvatar name={learner.name} size={32} />
               <Typography variant="body2" sx={{ fontWeight: 600 }}>{learner.name}</Typography>
             </Stack>
+          )}
+
+          {bypassPayment && (
+            <Alert severity="warning" variant="outlined">
+              <Typography variant="body2" sx={{ fontWeight: 700, mb: 0.5 }}>
+                Publishing without payment check
+              </Typography>
+              <Typography variant="caption" sx={{ color: 'text.secondary' }}>
+                This learner&apos;s program fee is still pending. Publishing now bypasses the
+                payment check. This action is recorded against your account.
+              </Typography>
+            </Alert>
+          )}
+
+          {bypassPayment && (
+            <TextField
+              size="small"
+              label="Reason for bypassing payment (required)"
+              multiline
+              minRows={2}
+              value={bypassReason}
+              onChange={(e) => setBypassReason(e.target.value)}
+              placeholder="e.g. Fee waiver approved by Finance — ticket FIN-4821."
+              fullWidth
+            />
           )}
 
           {/* Year of Passing */}
@@ -2291,10 +2577,17 @@ const ConfirmIssueDateDialog = ({
         <Button onClick={onClose}>Cancel</Button>
         <Button
           variant="contained"
-          disabled={!issueDate || !yearOfPassing.trim()}
-          onClick={() => onConfirm(fmtDateLabel(issueDate), yearOfPassing.trim())}
+          color={bypassPayment ? 'warning' : 'primary'}
+          disabled={!issueDate || !yearOfPassing.trim() || !bypassReasonValid}
+          onClick={() =>
+            onConfirm(
+              fmtDateLabel(issueDate),
+              yearOfPassing.trim(),
+              bypassPayment ? bypassReason.trim() : null,
+            )
+          }
         >
-          {isRepublish ? 'Reissue' : 'Publish'}
+          {bypassPayment ? 'Publish anyway' : isRepublish ? 'Reissue' : 'Publish'}
         </Button>
       </DialogActions>
     </Dialog>

@@ -1,9 +1,8 @@
-import { Box, Fab, Stack, Tooltip } from '@mui/material';
+import { Box, Fab, FormControlLabel, Stack, Switch, Tooltip } from '@mui/material';
 import TuneIcon from '@mui/icons-material/Tune';
 import CloseIcon from '@mui/icons-material/Close';
 import VerifiedIcon from '@mui/icons-material/Verified';
 import ScheduleIcon from '@mui/icons-material/Schedule';
-import PendingIcon from '@mui/icons-material/Pending';
 import HourglassEmptyIcon from '@mui/icons-material/HourglassEmpty';
 import RocketLaunchIcon from '@mui/icons-material/RocketLaunch';
 import { useState } from 'react';
@@ -12,9 +11,11 @@ import type { ProgramStage } from '../types';
 interface Props {
   stage: ProgramStage;
   onChangeStage: (s: ProgramStage) => void;
+  combined: boolean;
+  onToggleCombined: (v: boolean) => void;
 }
 
-export const StageFab = ({ stage, onChangeStage }: Props) => {
+export const StageFab = ({ stage, onChangeStage, combined, onToggleCombined }: Props) => {
   const [open, setOpen] = useState(false);
 
   const stages: { key: ProgramStage; label: string; Icon: typeof VerifiedIcon }[] = [
@@ -39,6 +40,32 @@ export const StageFab = ({ stage, onChangeStage }: Props) => {
     >
       {open && (
         <Stack spacing={1.5} alignItems="flex-end">
+          {/* Combined-program scenario toggle */}
+          <Box
+            sx={(t) => ({
+              px: 2,
+              py: 1,
+              bgcolor: 'background.paper',
+              borderRadius: 1,
+              border: `1px solid ${t.palette.divider}`,
+            })}
+          >
+            <FormControlLabel
+              sx={{ m: 0 }}
+              control={
+                <Switch
+                  size="small"
+                  checked={combined}
+                  onChange={(e) => onToggleCombined(e.target.checked)}
+                />
+              }
+              label={
+                <Box component="span" sx={{ fontSize: 12, fontWeight: 600 }}>
+                  Combined program
+                </Box>
+              }
+            />
+          </Box>
           {stages.map((s) => {
             const active = stage === s.key;
             return (
