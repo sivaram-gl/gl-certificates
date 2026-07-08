@@ -79,6 +79,46 @@ export interface CourseResult {
 
 export type LearnerBadge = 'Dropped' | 'Deferred' | 'Transferred';
 
+/* ----------------------------------------------------------------- */
+/* Payments                                                            */
+/* ----------------------------------------------------------------- */
+
+/** Where a payment record came from: a bulk CSV upload or a manual Sales Ops entry. */
+export type PaymentSource = 'csv_upload' | 'sales_ops';
+
+export type PaymentStatus = 'success' | 'failed';
+
+export type PaymentMode = 'card' | 'bank_transfer' | 'discount' | 'cash';
+
+export interface PaymentTransaction {
+  /** Internal row id (unique — a gateway transactionId can repeat across rows). */
+  id: string;
+  transactionId: string;
+  /** Payment date, display string (e.g. "Jun 30, 2026"). */
+  date: string;
+  amount: number;
+  totalAmount: number;
+  currency: 'USD' | 'INR';
+  mode: PaymentMode;
+  installmentOption?: string;
+  bankReferenceNumber?: string;
+  /** Present on failed transactions. */
+  errorMessage?: string;
+  status: PaymentStatus;
+  source: PaymentSource;
+  /** Uploader (CSV batch) or the Sales Ops person who keyed the entry. */
+  uploadedBy: string;
+  uploadedAt: string;
+  /** CSV batch file name (csv_upload rows only). */
+  fileName?: string;
+  /** Matched learner — undefined when the CSV row couldn't be matched. */
+  learnerSisId?: string;
+  /** Raw learner key from the CSV row (email / SIS id); shown when unmatched. */
+  matchKey?: string;
+  /** Set when the payment was deleted (from the learner payments page). */
+  deleted?: { by: string; at: string };
+}
+
 export interface Learner {
   sisId: string;
   name: string;
