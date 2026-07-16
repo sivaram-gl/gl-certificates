@@ -1,4 +1,4 @@
-import { Avatar, Badge, Box, IconButton, InputBase, Stack, Typography } from '@mui/material';
+import { Badge, Box, IconButton, InputBase, Stack, Typography } from '@mui/material';
 import SearchIcon from '@mui/icons-material/Search';
 import BookmarksOutlinedIcon from '@mui/icons-material/BookmarksOutlined';
 import HelpOutlineOutlinedIcon from '@mui/icons-material/HelpOutlineOutlined';
@@ -53,9 +53,6 @@ export const TopBar = () => {
         <IconButton size="small" onClick={toggleMode} aria-label="Toggle color mode">
           {mode === 'light' ? <DarkModeOutlinedIcon /> : <LightModeOutlinedIcon />}
         </IconButton>
-        <Avatar sx={{ width: 40, height: 40, bgcolor: 'primary.light', color: 'primary.dark', fontSize: 14, fontWeight: 600 }}>
-          SR
-        </Avatar>
       </Stack>
     </Box>
   );
